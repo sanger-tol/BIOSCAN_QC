@@ -1392,10 +1392,13 @@ ggplot(aes(x = rep_count_primary)) +
   )
 qc_tsv_arthropod_primary <- merge(qc_tsv_arthropod_primary, pid_counts, by = "pid")
 # Now I have information on how many sequences are in one samples in total. 
-# How many reads of the second most supported sequence 
-qc_tsv_arthropod_sec_read <- qc_tsv_arthropod_primary %>% group_by(pid) %>% 
-  arrange(Contig_ID) %>%
-  slice_head(n = 2) %>% filter(assignment == "secondary") %>% 
+# How many reads of the second most supported sequence: the secondary with the most reads.
+# (Not the second row by Contig_ID: Contig_ID is text, so "10" sorts before "2", and sequences removed
+# earlier in the QC can leave a weaker secondary in second place.)
+qc_tsv_arthropod_sec_read <- qc_tsv_arthropod_primary %>% group_by(pid) %>%
+  filter(assignment == "secondary") %>%
+  slice_max(as.numeric(rep_count_primary), n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
   dplyr::select(pid, rep_count_primary)
 colnames(qc_tsv_arthropod_sec_read) <- c("pid", "best_secondary_read_count")
 qc_tsv_arthropod_primary <- merge(qc_tsv_arthropod_primary, qc_tsv_arthropod_sec_read, by = "pid", all = TRUE)
