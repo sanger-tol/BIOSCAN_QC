@@ -1,57 +1,122 @@
-# BIOSCAN QC 
-### Version 3.0 (in development, branch `dev`). See CHANGELOG.md
+# BIOSCAN QC
+### Version 3.0 (release candidate, branch `tranche1-fixes`). See CHANGELOG.md
 
 Last release: Version 1.0 [November 2024]
 <br><br>
-This Rmarkdown script generates a BIOSCAN QC report and filters one consensus sequence per sample using output files from mBRAVE. It is designed specifically for processing the Wellcome Sanger Institute BIOSCAN data. <br> <br> 
+This Rmarkdown script generates a BIOSCAN QC report and filters one consensus sequence per sample using output files from mBRAVE. It is designed specifically for processing the Wellcome Sanger Institute BIOSCAN data. <br> <br>
 <p align="center">
   <img src="./2024Sep_QC2.png" alt="QC Report"/>
 </p>
 
+## What is new in version 3.0
+- Every specimen gets a category, including FAILED (13–15) and EXCLUDED (16) wells, with the reason recorded.
+- Sequences with fewer than 5 reads (weak sequences) are recorded and used to tell categories 1–3 and 4–7 apart.
+- New PASS categories 17 (5–49 read main sequence, only weak other sequences) and 19 (other sequences judged not to be a second insect), and the ON_HOLD category 20 (possible NUMT).
+- A BIP step corrects stop codons in sequences with 5 or more reads before the categories are assigned.
+- Plate and well are taken from mBRAVE's Sample Plate ID, so controls and specimens sit on their own plate.
+- New columns record which rule passed each specimen, the real specimen behind each label (`specimen_id`) and whether it goes to BOLD (`bold_upload`).
+- The report opens with a batch summary: verdict, batch health against normal ranges, UMI plate check, points to check, image flags with viewers, and what to hold back from BOLD.
+
 ## Installation
 No installation is required when running this script on Farm.
+
 ## Usage
-Submit an interactive job request:<br>
+The QC runs as an LSF array job, one element per batch. Each batch has its own folder, its own copy of the script and its own temporary files, so batches can run in parallel. The mBRAVE files are only read (the input folders hold symbolic links).
+
+1. Build the batch list and the input folders (check the printed list first, then run again with `--write`):
 ```bash
-bsub -Is -n 4 -R "select[mem>2000] rusage[mem=2000] span[hosts=1]" -M 2000 -G team222 bash
+python3 tranche1/v3run/make_inputs.py <mbrave_batch_data folder> <run folder>
+python3 tranche1/v3run/make_inputs.py <mbrave_batch_data folder> <run folder> --write
 ```
-Set the batch number [the batch number must match the name of the input data directory; replace X with a corresponding number]:<br>
+   `--only batch3,batch10` limits the list to those batches (writes `batches_pilot.tsv`).
+
+2. Submit from the run folder (example for 5 batches, all at once):
 ```bash
-batch="batchX"
+LIST=batches_pilot.tsv bsub -J "v3run[1-5]%5" < job_v3_array.sh
 ```
-Run the script:<br>
+   Per batch this runs BIP, renders the QC report into `<run>/<batch>/qc_v3/`, and compares the result with the February 2026 rerun where a folder of the same name exists. Logs: `<run>/logs/v3.<job>.<index>.out`.
+
+The settings the script reads from the environment (set by `job_v3_array.sh`):
+
+| Variable | Meaning |
+| --- | --- |
+| `batch_path`, `output_path`, `batch_no` | input folder, output folder and batch name |
+| `QC_RULES` | `v3` (version 3.0 categories) or `documented` (the categories as in version 1.0, for comparison) |
+| `QC_STEPS` | `infer5,release10,bip` for version 3.0 (see Glossary) |
+| `BIP_CORRECTIONS_DIR` | folder with the BIP corrections for the batch |
+| `V3_TOOLS` | folder with `flag_for_images.py` and `generate_plates.py` (image flags and viewers) |
+
+Unit tests (run before a rerun; each prints `ALL TESTS PASSED`):
 ```bash
-export batch_path="/nfs/users/nfs_a/aw43/aw43/2024_07_bioscan_qc/input/mbrave_batch_data/${batch}/"
-export output_path="/nfs/users/nfs_a/aw43/aw43/2024_07_bioscan_qc/input/output/qc_reports/${batch}/"
-export batch_no="${batch}"
 module load HGI/softpack/users/aw43/aw43_bioscan-aw43_bioscan-4-aw43_bioscan-4/1
-Rscript -e "rmarkdown::render(input = '/lustre/scratch126/tol/teams/lawniczak/users/aw43/2024_07_bioscan_qc/code/QCBioscan.Rmd', output_format = 'html_document', output_dir = Sys.getenv('output_path'))"
+Rscript tranche1/test_categories_v3.R
+Rscript tranche1/test_plates_v3.R
 ```
+
+`QCBioscan_rerun.Rmd` in this branch is the complete version 3.0 script. The scripts `tranche1/apply_tranche1.py`, `apply_tranche2.py` and `apply_v3run.py` record each change as an exact edit to the dev version and can rebuild it (`git show dev:QCBioscan_rerun.Rmd > QCBioscan_rerun.Rmd`, then run the three in that order).
+
 <br>
 <p align="center">
   <img src="./2024Sep_QCoutline.png" alt="QC Report"/>
 </p>
 
 ## Glossary
+
+### Plates and samples
 <b>Partner plate</b>: 96-well plate used by BIOSCAN partners, with each well containing a single insect for individual analysis.   <br><br>
 <b>UMI plate</b>: 384-well plate used for sample processing and PCR, with four partner plates transferred onto a single UMI plate.  <br><br>
 <b>Positive controls</b>: well G12 of each 96-well partner plate containing a synthetic sequence.  <br><br>
 <b>Negative controls</b>: two negative control types are used in BIOSCAN. <b>Lysate controls:</b> well H12 and any wells left empty by the partners on partially empty plates; <b>Empty control:</b> one well per plate selected at random [insect automatically excluded].  <br><br>
 <b>Sample</b>: each partner plate contains 93 samples - wells where insect specimens are plated and sequenced.  <br><br>
 <b>Sequencing batch</b>: a single sequencing run, typically containing 96 partner plates.  <br><br>
-<b>Primary sequence</b>: the sequence in a well with the highest read count and highest similarity score.   <br><br>
-<b>Secondary sequence</b>: any sequences detected in a well other than the primary sequence.  <br><br>
-<b>Conflicting sequence</b>: any secondary sequence that belongs to a taxonomically different group than the consensus sequence [more than 2% sequence divergence].  <br><br>
+<b>Specimen ID (`specimen_id`)</b>: the specimen behind a sample label, without the run suffix, so repeats and test runs of the same well can be compared (e.g. `FRBX_025_rpt_E10` → `FRBX_025_E10`).  <br><br>
+<b>Run variant (`run_variant`)</b>: the suffix removed from the label: `rpt` (repeat), `SDC`, or a test run such as `batch39_50nL`, `15cycles`. Test runs are QC'd but not sent to BOLD.  <br><br>
+
+### Sequences in a well
+<b>Primary sequence (main sequence)</b>: the sequence in a well with the highest read count and highest similarity score; after the QC steps, the sequence that represents the specimen.  <br><br>
+<b>Secondary sequence</b>: any sequence detected in a well other than the primary sequence.  <br><br>
+<b>Read count</b>: the number of reads supporting a sequence in a well.  <br><br>
+<b>Real secondary</b>: a secondary sequence with 5 or more reads. Only real secondaries can put a specimen ON_HOLD.  <br><br>
+<b>Weak sequence</b>: a secondary sequence with fewer than 5 reads. Weak sequences are recorded (categories 4–7 and 17) but do not put a specimen ON_HOLD.  <br><br>
+<b>Overlap distance</b>: the percentage of differing bases between a secondary and the primary sequence, counted over the part where the two sequences overlap (so a shorter but identical sequence is 0% away).  <br><br>
+<b>Within 2%</b>: a secondary whose overlap distance to the primary is 2% or less. It is treated as the same specimen (sequencing variation of the same barcode). A pair can only be compared if the overlap is at least 500 bp and 80% of the shorter sequence; otherwise it counts as more than 2% away.  <br><br>
+<b>Far secondary</b>: a real secondary that is more than 2% from the primary sequence (or cannot be compared). It may be a second insect, a NUMT, or DNA from another well. A far secondary puts the specimen ON_HOLD (9–12) unless one of the rules below judges it not to be a second insect (category 19).  <br><br>
+<b>Conflicting sequence</b>: a secondary sequence more than 2% from the primary sequence (a far secondary). The family or order is recorded as a label (`other_family`).  <br><br>
 <b>Consensus sequence</b>: a single sequence per sample chosen through the QC process; usually the primary sequence, though sometimes a secondary sequence is selected.  <br><br>
-<b>Read count</b>: the number of reads supporting a sequence in a well  <br><br>
 <b>Similarity score</b>: a metric indicating how closely a sequence matches reference sequences in the database.  <br><br>
-<b>Confidence category</b>: a category assigned to each consensus sequence in samples that passed the QC process; categories 1-8 indicate passing QC, while categories 9-12 require further examination [Table 1]. <br><br>
-<b></b>
+
+### Rules that judge a far secondary (category 19)
+<b>Rule A (same family)</b>: a far secondary that has the same mBRAVE family name as the primary sequence (both named) is not counted as a second insect.  <br><br>
+<b>Inferred family name (step `infer5`)</b>: if the primary or a far secondary has no mBRAVE family name, the family of the closest named main sequence in the batch is used when it is within 5% (right in 99.9–100% of tested cases). Used for rule A only; recorded in `main_f_used` and `sec_f_used`.  <br><br>
+<b>Release rule (step `release10`)</b>: a far secondary of another named family with under 10% of the primary's reads is not counted as a second insect (image checks of whole specimens with such a secondary: a second insect in 4 of 109 judgeable photos; the main sequence's family matched the insect in 115 of 116). Both family names must come from mBRAVE.  <br><br>
+<b>Possible NUMT</b>: a sequence with a stop codon in every reading frame (invertebrate mitochondrial code), so probably a nuclear copy of the mitochondrial gene rather than a second insect. A far secondary that is a possible NUMT after BIP is not counted (step `bip`).  <br><br>
+<b>`reason_19`</b>: which of these rules passed the far secondaries of a category 19 specimen ("same family", "minor other family", "possible NUMT").  <br><br>
+
+### BIP and stop codons
+<b>BIP</b>: a tool (version 1.1.0) that corrects small insertions and deletions in a barcode against a reference set, removing false stop codons. Used for sequences with 5 or more reads that have a stop codon in every frame; a correction with more than 3 internal edits is not used.  <br><br>
+<b>Category 20</b>: the primary sequence still has a stop codon in every frame after BIP, and no stop-free named same-family secondary with 5 or more reads could replace it (ON_HOLD).  <br><br>
+
+### Decisions and BOLD
+<b>Confidence category</b>: a category assigned to each specimen (Table 1).  <br><br>
+<b>PASS / ON_HOLD / FAILED / EXCLUDED</b>: PASS = the sequence is used; ON_HOLD = a usable sequence that needs checking before upload; FAILED = no usable sequence; EXCLUDED = control mosquito well.  <br><br>
+<b>`bold_upload`</b>: `yes` for PASS specimens that go to BOLD. Internal and BGE plates (BSN, TOL-, BGEP, BGEG, BGKU, BGPT, BGE), EDTA_PLATE, controls and test runs are QC'd but not sent to BOLD (`bold_reason` says why).  <br><br>
+<b>`released_by` / `held_by`</b>: the rule that changed the decision compared with the categories as in version 1.0 (e.g. "1d: release rule (other family under 10%)").  <br><br>
+<b>`category_no_release`</b>: the category under the version 3.0 rules without the release rule. A specimen that is PASS but not PASS in this column passes only because of the release rule.  <br><br>
+
+### Report
+<b>Batch health</b>: measures of the batch compared with normal ranges from batches 60–64 (Revio, 4 splits); older batches may differ for reasons that are not problems.  <br><br>
+<b>UMI plate check</b>: a UMI plate is marked low if under 50% of its specimen wells PASS or its median reads per well is under a quarter of the batch median. Internal plates (BSN) and test runs (e.g. 45cycles, 50nL) are left out, as they can be low on purpose. When plates from different partners fail on the same UMI plate, the cause is likely the library or pooling for that UMI plate rather than the specimens.  <br><br>
+<b>Image flags (R1–R7)</b>: wells and plates worth checking in the specimen images: R1 row or column with almost no reads; R2 plate with 15 or more wells under 5 reads; R3 negative control with 50 or more reads; R4 positive control under 30 reads or with an insect on top; R5 PASS well whose main sequence is a likely contaminant; R6 plate with under 70% confident specimens; R7 *Anopheles* outside CAMP plates. Internal and BGE plates are not flagged. Flags do not change any decision.  <br><br>
+
+### R&D columns (no effect on decisions)
+<b>15% cap (`category_A_infer_cap`, `cap15_would_hold`)</b>: rule A limited to same-family secondaries within 15% of the primary.  <br><br>
+<b>Parasitoid/predator pair (`parapred_pair`, `released_parapred`, `category_release_parapred`)</b>: either sequence is in a family or order that can live in or feed on other insects. Recorded for analysis only.  <br><br>
+<b>Option columns (`category_documented`, `category_A`, `category_A_infer`, `category_release`, `category_numt`)</b>: the category of each specimen at each step, for comparisons between versions.  <br><br>
 
 ## Input
 The script requires the following files from mBRAVE:
 <i>
-<li>sample_stats.txt 
+<li>sample_stats.txt
 </li>
 <li>control_pos_stats.txt
 </li>
@@ -64,23 +129,35 @@ The script requires the following files from mBRAVE:
 </i>
 <br>
 The fasta file should contain all sequences, not just the consensus sequences determined by mBRAVE. No filtering should be applied when downloading data from mBRAVE. The names of the downloaded files should not be altered and should contain batch numbers and identifiers. <br><br>
+Batches sequenced in several splits are combined by `make_inputs.py` (links to every split's files). For BIP, the job reads the BIP-corrected copy of the batch (`<run>/<batch>/bip_corrected/`) and the corrections (`<run>/<batch>/bip/`).<br><br>
 Additionally, the script automatically loads a .csv file with UMI indices from the Farm directory. The directories are set automatically and should not be changed <br>
 
 ## Output
-The script generates the following output files:
-- <i>QCBioscan.html</i><br>Main QC report with plots, tables, and statistics for the sequencing batch.
-- <i>filtered_metadata.csv</i><br>Metadata for samples that passed the QC with further details on each sample. Only one Arthropod sequence per sample is included. Two metadata files are generated: 1. Contains all samples that passed the QC and their confidence category [see Table 1]; 2. Contains only samples with confidence category from 1 to 8 [see Table 1]. Controls are not included. If a sample is not present in either of the tables then the primary sequence was supported by fewer than 5 reads and got automatically excluded. 
-- <i>filtered_sequences.fasta</i><br>Consensus sequences for all samples included in the metadata. Two versions are generated: 1. Contains all sequences for samples that passed the QC; 2. Contains only sequences for samples with confidence category from 1 to 8 [ready for BOLD upload].
-- <i>read_summary_metadata.csv</i><br>Summary statistics for the sequencing batch including sample numbers, control statistics, and number of samples assigned to all confidence categories [see Table 1]. The tables can be combined across the batches to compare sequencing batches and to calculate statistics.
-- <i>retained_percentage.csv</i><br>Three tables showing number and percentage of samples retained after the QC process and after retaining only samples with confidence categories of 1-8 [see Table 1] per: 1. Partner plate; 2. UMI plate; 3. Partner. 
-- <i>conflicts.csv </i><br>Tables of conflicting secondary sequences detected across the samples. Secondary sequences with good read support [> 50 reads or 50% or more of the primary sequence read] that were assigned to a different taxon than the primary sequence at family or order level are flagged in these files for further secondary sequence analysis [parasites/symbionts]. These thresholds are not used to exclude any samples. Rather, they are used to detect candidate samples that may have two different arthropods in them or have biologically relevant signals of two arthropods interacting. 
-- <i>tardigrada_nematoda_rotifera_annelida.csv and wolbachia.csv</i><br>Non-Arthropod sequences and metadata retained for further exploration. These files are not filtered for number of reads nor contain quality categories. These should be processed further if required. 
+The script generates the following output files (`<batch>` = batch name):
+- <i>QCBioscan_v3_&lt;batch&gt;.html</i><br>Main QC report, starting with the batch summary.
+- <i>qc_categories_&lt;batch&gt;.csv</i><br>One row per specimen well (including FAILED and EXCLUDED): category, decision, reason, `specimen_id`, `run_variant`, `bold_upload`, `bold_reason`, the rule columns (`released_by`, `held_by`, `reason_19`, counts of far secondaries passed by each rule, `category_no_release`) and the R&D columns.
+- <i>qc_portal_&lt;batch&gt;.csv</i><br>Decision and report card description per specimen.
+- <i>filtered_metadata_&lt;batch&gt;.csv</i> and <i>BOLDfiltered_metadata_&lt;batch&gt;.csv</i><br>Metadata of the categorised specimens; the BOLD file holds only PASS specimens with `bold_upload = yes`. Controls are not included.
+- <i>filtered_sequences_&lt;batch&gt;.fasta</i> and <i>BOLD_filtered_sequences_&lt;batch&gt;.fasta</i><br>Consensus sequences for the two metadata files (BIP-corrected where a correction was used).
+- <i>other_sequences_&lt;batch&gt;.csv</i><br>Every real and weak secondary sequence with its reads, overlap distance, whether it is within 2%, the family names used, and whether and why it was passed (`pass_far`, `pass_reason`).
+- <i>all_arthropod_sequences_&lt;batch&gt;.csv</i><br>All arthropod sequences of the batch before categorisation.
+- <i>bip_corrections_&lt;batch&gt;.csv</i> and <i>bold_changes_&lt;batch&gt;.csv</i><br>BIP corrections used, and every specimen whose BOLD sequence differs from mBRAVE's main sequence, with the reason.
+- <i>plate_assignment_&lt;batch&gt;.csv</i><br>Plate, row and column of every well, from mBRAVE's Sample Plate ID.
+- <i>&lt;batch&gt;_image_flags.csv / .txt</i>, <i>&lt;batch&gt;_image_flags_gallery.html</i>, <i>&lt;batch&gt;_image_flags_on_plates.html</i><br>Image flags and two viewers (images load from the image server). A `_WARNING.txt` file is written when more than 300 wells or 10 plates are flagged.
+- <i>read_summary_metadata.csv</i><br>Summary statistics for the sequencing batch including sample numbers, control statistics, and number of samples assigned to all confidence categories [see Table 1]. The tables can be combined across the batches to compare sequencing batches and to calculate statistics. (The step that writes this file is currently switched off in the script.)
+- <i>qc_version.txt</i><br>Script version, rules, steps, BIP input and render time.
+- <i>retained_*_percentage_&lt;batch&gt;.csv</i><br>Number and percentage of samples retained per partner, partner plate and UMI plate.
+- <i>conflicts_&lt;batch&gt;.csv</i><br>Secondary sequences of a different family or order with good read support [> 50 reads or 50% or more of the primary sequence reads], for further analysis of parasites, symbionts and interactions. Not used to exclude samples.
+- <i>tar_nem_rot_ann_&lt;batch&gt;.csv and wolbachia_&lt;batch&gt;.csv</i><br>Non-Arthropod sequences and metadata retained for further exploration. These files are not filtered for number of reads nor contain quality categories.
+- <i>changes_vs_feb2026_&lt;batch&gt;.csv</i><br>Written by the job: specimens whose decision or category differs from the February 2026 rerun.
 
 ## Documentation
 The QC process is divided into three parts:<br>
 1. <i>Assessment of the sequencing batch</i><br>
 2. <i>Assessment of sequence conflicts and contaminants</i><br>
 3. <i>Final assessments and plots </i><br><br>
+
+The batch summary at the top of the report brings together the results of all three parts: the verdict, the batch health table, the UMI plate table, numbered points to check (each with the evidence and an action), FAILED wells with 50 or more raw reads, what to hold back from BOLD, the decisions and categories, and the image checks.<br><br>
 
 <i>Assessment of the sequencing batch</i><br><br>
 The script evaluates the quality of the sequencing batch by providing statistics for both control and sample data, and quality assessments of the partner and UMI plates.<br>
@@ -90,7 +167,7 @@ The script evaluates the quality of the sequencing batch by providing statistics
 - Total number of reads in positive controls.
 - Maximum and minimum number of reads in positive controls and the associated positive control samples.
 - Median, average, standard deviation, and quantiles calculated for the positive control reads in a given batch.
-- Histogram showing the read count distribution across positive controls 
+- Histogram showing the read count distribution across positive controls
 - Number and names of positive controls in the lower 5% quantile and the names of associated partners.
 
 1.2. Statistics for the negative controls <br>
@@ -114,33 +191,33 @@ The script evaluates the quality of the sequencing batch by providing statistics
 - Number of samples with 0 reads.
 
 1.4. Partner plate boxplot <br>
-The plot shows the total read count per sample for each partner plate [each box]. Box colours indicate partners. The grey horizontal line shows the median, while the brown horizontal line indicates the mean. Blue data points show empty negative controls. Navy data points show lysate negative controls. Green data points show positive controls. 
-Boxes that are grey inside show plates where the 75th percentile of the data is lower than expected mean read count. These plates are flagged as 'low-performance' and need further attention. 
+The plot shows the total read count per sample for each partner plate [each box]. Box colours indicate partners. The grey horizontal line shows the median, while the brown horizontal line indicates the mean. Blue data points show empty negative controls. Navy data points show lysate negative controls. Green data points show positive controls.
+Boxes that are grey inside show plates where the 75th percentile of the data is lower than expected mean read count. These plates are flagged as 'low-performance' and need further attention.
 
-1.5. UMI plate boxplot <br> 
+1.5. UMI plate boxplot <br>
 The plot shows the read count per sample for each UMI plate [each box]. Data point colours indicate partners. The grey horizontal line shows the median, while the brown horizontal line indicates the mean. Blue data points show empty negative controls. Navy data points show lysate negative controls. Green data points show positive controls. Boxes that are grey inside show plates where the 75th percentile of the data is lower than expected mean read count.
-Purple data points transfer the information from the partner plate boxplot. Namely, all purple data points are samples from the 'low-performance' partner plates. The percentage of samples from the low-performance partner plates that are present in the low-performance UMI plates is displayed below the plot. Usually, the 'low-performance' of UMI plates is caused by accumulation of samples from 'low-performance' partner plates, therefore, it is a carry-on effect and not the failure of UMI plates.  
+Purple data points transfer the information from the partner plate boxplot. Namely, all purple data points are samples from the 'low-performance' partner plates. The percentage of samples from the low-performance partner plates that are present in the low-performance UMI plates is displayed below the plot. Usually, the 'low-performance' of UMI plates is caused by accumulation of samples from 'low-performance' partner plates, therefore, it is a carry-on effect and not the failure of UMI plates. When plates from several partners are low on the same UMI plate, the UMI plate check in the batch summary (version 3.0) flags it.
 
-1.6. Further, read counts in positive controls in the lower 5% quantile are compared to the average read counts in the samples from the corresponding plate to assess whether the positive control failed or the entire plate has low read count. 
+1.6. Further, read counts in positive controls in the lower 5% quantile are compared to the average read counts in the samples from the corresponding plate to assess whether the positive control failed or the entire plate has low read count.
 
-1.7. All 'low-performance' partner plates are displayed as heatmaps to facilitate manual evaluation process. Plates flagged as 'low-performance' are not automatically eliminated. Flagged plates should be examined and re-sequenced if required.
+1.7. All 'low-performance' partner plates are displayed as heatmaps to facilitate manual evaluation process. Plates flagged as 'low-performance' are not automatically eliminated. Flagged plates should be examined and re-sequenced if required. Each plate heatmap has a colour key on one fixed scale.
 <br><br><br>
 <i>Assessment of sequence conflicts and contaminants</i><br><br>
-At this point, control samples are no longer included. No samples have been removed other than samples with 0 read count. First, the script will merge the mBRAVE consensusseq_network.tsv and consensusseq.fas. An error message is displayed if any of the sequences is not matched to the corresponding sample record. 
+At this point, control samples are no longer included. No samples have been removed other than samples with 0 read count. First, the script will merge the mBRAVE consensusseq_network.tsv and consensusseq.fas. An error message is displayed if any of the sequences is not matched to the corresponding sample record. Plate and well of every sequence are taken from mBRAVE's Sample Plate ID.
 
 2.1. Positive control as contamination source <br>
 - List of non-positive control samples that contain positive control reads [based on the positive control OTU].
 - Number of samples with positive control reads as primary or secondary sequence.
 - Plate plots showing the location of positive controls [contamination source] relative to the contaminated samples on both partner and UMI plates. Each plot displays all samples with detected positive control sequences across the entire sequencing batch.
 - Histogram of read counts of all secondary sequences across all samples. This can be used to assess whether the contamination level in samples that contain secondary positive control sequences is comparable to the contamination level in samples that contain other unidentified sequences [potential micro splashes].
-- At this point, if there's a sample with positive control as a primary sequence, it is going to be replaced with the best [highest read count and similarity score] secondary arthropod sequence or excluded if there's no suitable sequence replacement. 
+- At this point, if there's a sample with positive control as a primary sequence, it is going to be replaced with the best [highest read count and similarity score] secondary arthropod sequence or excluded if there's no suitable sequence replacement.
 
 
 2.2. Negative control contamination<br>
 - Distribution of read counts in negative controls - primary and secondary sequences. At this point negative controls are pooled together and no differentiation between empty and lysate controls is applied. Contamination source can be either primary or secondary contig within samples!
 - A table of families that are the most common sources of contamination in negative controls.
-- Two heatmaps [for partner and UMI plates] showing contamination levels and potential sources. Colour of the squares reflect the number of reads. Negative controls are outlined, colour of the outline correspond with partners. Squares that are not outlined represent potential sources of contamination within plates: identical sequences found within these wells and negative controls. Negative controls with within the higher 2% quantile of reads have thicker chartreuse outline.<br><b>NOTE:</b> No Bovidae reads are included at this step. The current setup allows for a change of 2 nucleotides in the sequence - the sequences found in samples and the negative controls may not be 100% identical [minimum ~99.5%]. This approach is designed to account for potential technical sequencing errors and to identify the most probable source of contamination, rather than accommodating interspecific variation, which can reach approximately 2% sequence dissimilarity. 
-- The current script allows for a change of 2 nucleotides in the sequence - the sequences found in negative controls and potential corresponding sources of contamination within a plate may not be 100% identical [minimum ~99.5% identity]. This threshold does not impact whether or not any samples pass the QC process and are here just for visualisation purposes to better understand what may be happening on the plates. 
+- Two heatmaps [for partner and UMI plates] showing contamination levels and potential sources. Colour of the squares reflect the number of reads. Negative controls are outlined, colour of the outline correspond with partners. Squares that are not outlined represent potential sources of contamination within plates: identical sequences found within these wells and negative controls. Negative controls with within the higher 2% quantile of reads have thicker chartreuse outline.<br><b>NOTE:</b> No Bovidae reads are included at this step. The current setup allows for a change of 2 nucleotides in the sequence - the sequences found in samples and the negative controls may not be 100% identical [minimum ~99.5%]. This approach is designed to account for potential technical sequencing errors and to identify the most probable source of contamination, rather than accommodating interspecific variation, which can reach approximately 2% sequence dissimilarity.
+- The current script allows for a change of 2 nucleotides in the sequence - the sequences found in negative controls and potential corresponding sources of contamination within a plate may not be 100% identical [minimum ~99.5% identity]. This threshold does not impact whether or not any samples pass the QC process and are here just for visualisation purposes to better understand what may be happening on the plates.
 
 
 2.3. Assessment of primary and secondary sequences<br>
@@ -151,13 +228,19 @@ At this point, control samples are no longer included. No samples have been remo
 - Number and percentage of EXCLUDED primary sequences.
 - Number and percentage of primary sequences with no taxonomy assigned.
 
-2.4. Samples with no taxonomy assigned are examined next. The first plot shows three histograms of sequence length distribution: I. All sequences; II. A random sequence subset; III. All samples with no taxonomy assigned. These plots were used to evaluate whether shorter sequences systematically do not get mBRAVE taxonomy assigned to them. The script identifies sequences shorter than expected within those without assigned taxonomy and replaces them with the closest matching longer sequence within the well [on average 100 bp longer; Levenshtein distance < 150].
+2.4. Samples with no taxonomy assigned are examined next. The first plot shows three histograms of sequence length distribution: I. All sequences; II. A random sequence subset; III. All samples with no taxonomy assigned. These plots were used to evaluate whether shorter sequences systematically do not get mBRAVE taxonomy assigned to them. The script identifies sequences shorter than expected within those without assigned taxonomy and replaces them with the most similar longer secondary sequence within the well that has 5 or more reads [on average 100 bp longer; Levenshtein distance < 150]. The replaced sequence becomes a secondary sequence.
 
-2.5. The next step is evaluation of samples where the primary sequence is not an arthropod. Visual examination of over 50 photos revealed that when the primary sequence comes from Bovidae, Nematoda, Annelida, Wolbachia, Rotifera, Tardigrada or human, the best [highest read count and similarity score] secondary sequence comes from the arthropod plated in the well, unless any other errors, including sequencing errors occur. Therefore, the primary non-arthropod sequences get removed and replaced by the best secondary sequence. The report displays the number of primary non-arthropod sequences in a batch by phylum. Samples where exclusively non-arthropod sequences were detected get removed at this step. At this point Nematoda, Tardigrada, Rotifera, Annelida, and Wolbachia sequences and sample information gets saved to separate output files. 
+BIP step (before 2.5). BIP v1.1.0 is run on sequences with 5 or more reads that have a stop codon in every frame. A correction is used only if BIP marks it as an automatic edit (not a possible NUMT), it has at most 3 internal edits, and the result has a stop-free reading frame. Only internal edits are used; the original ends of the sequence are kept. Then:
+- if step 2.4 replaced a main sequence that is stop-free after BIP and whose family can be inferred, the original main sequence is kept;
+- a main sequence that still has a stop codon in every frame is replaced by the stop-free secondary of the same named family with 5 or more reads (most reads first);
+- if there is none, the specimen is category 20 (possible NUMT, ON_HOLD).
+All corrections and replacements are listed in `bip_corrections_<batch>.csv` and `bold_changes_<batch>.csv`; corrections with 2–3 fixes are listed for review before BOLD upload.
 
-2.6. In the next step, the script detects <i>Anopheles</i> mosquitoes [BOLD:AAA3436] that have been used as internal controls in Sanger led BIOSCAN Malaise traps. Samples with primary <i>Anopheles</i> sequence with 200 or more reads get counted and removed. Samples where Anopheles sequences are secondary are removed from further steps. The QC report includes a table listing partner plates where Anopheles sequences were detected, indicating whether each sequence was classified as primary or secondary.
+2.5. The next step is evaluation of samples where the primary sequence is not an arthropod. Visual examination of over 50 photos revealed that when the primary sequence comes from Bovidae, Nematoda, Annelida, Wolbachia, Rotifera, Tardigrada or human, the best [highest read count and similarity score] secondary sequence comes from the arthropod plated in the well, unless any other errors, including sequencing errors occur. Therefore, the primary non-arthropod sequences get removed and replaced by the best secondary sequence (matched by contig). The report displays the number of primary non-arthropod sequences in a batch by phylum. Samples where exclusively non-arthropod sequences were detected are category 15 (FAILED). At this point Nematoda, Tardigrada, Rotifera, Annelida, and Wolbachia sequences and sample information gets saved to separate output files.
 
-2.7. In the next step, the secondary arthropod sequences in the remaining samples are evaluated. The report displays how many samples have no conflicting sequences at all, meaning that in a given well only one sequence is present. Next, all sequences [primary and secondary] get removed if they have less than 5 reads. The number of excluded and retained samples is displayed in a table. Fewer than 5 reads cannot confidently support a sequence. This threshold was established based on the manual examination of 30 photos per read count per sample [Figure 1] and the average of 4.8 read support for the secondary sequences across the sequencing batches, which means that 5 reads can come from contamination or secondary sequencing signal and cannot confidently support consensus sequences. 
+2.6. In the next step, the script detects <i>Anopheles</i> mosquitoes [BOLD:AAA3436] that have been used as internal controls in Sanger led BIOSCAN Malaise traps. Every well with mosquito reads is recorded (`mosquito_reads`), on every plate. The mosquito sequence counts like any other arthropod sequence. A well whose main sequence is the mosquito (5 or more reads) is category 16 (EXCLUDED) if the mosquito has 200 or more reads or no other arthropod sequence has 5 or more reads; otherwise the usual rules apply. The QC report includes a table listing partner plates where <i>Anopheles</i> sequences were detected, indicating whether each sequence was classified as primary or secondary.
+
+2.7. In the next step, the secondary arthropod sequences in the remaining samples are evaluated. The report displays how many samples have no conflicting sequences at all, meaning that in a given well only one sequence is present. Sequences with fewer than 5 reads are recorded as weak sequences (`other_sequences_<batch>.csv`) and kept for the categories; a primary sequence with fewer than 5 reads is category 14 (FAILED). Fewer than 5 reads cannot confidently support a sequence. This threshold was established based on the manual examination of 30 photos per read count per sample [Figure 1] and the average of 4.8 read support for the secondary sequences across the sequencing batches, which means that 5 reads can come from contamination or secondary sequencing signal and cannot confidently support consensus sequences.
 
 <p align="center">
   <img src="./taxonomy_family_level2.png" alt="QC Report"/>
@@ -174,40 +257,44 @@ At this point, control samples are no longer included. No samples have been remo
 
 2.8. Next, information about secondary sequences that conflict with the primary sequence is saved to another separate file. Conflicts are defined as cases where primary and secondary sequences within a sample have different family or order classifications. Conflicts are saved for further evaluation. Additionally, samples with conflicting sequences are flagged if the secondary sequence is supported by at least 50% of the read count supporting the primary sequence or by 100 reads when the primary sequence is supported by more than 200 reads. These thresholds are designed to identify samples likely containing multiple insects, based on manual photo examination. They are not used to exclude any samples but to facilitate further analysis of conflicts.
 
-2.9. In the next step, all secondary sequences are removed, leaving only the primary arthropod sequences [or primary sequences with no taxonomy assigned] - the consensus sequences. The report then displays the number and percentage of retained samples. At this step, all retained samples get assigned a confidence category [Table 1].
+2.9. In the next step, every specimen gets a confidence category [Table 1]. Each real secondary is compared with the primary sequence by overlap distance; far secondaries are then judged by rule A (with inferred family names), the release rule and the possible-NUMT check (see Glossary). All secondary sequences are then removed from the metadata, leaving the consensus sequences; every secondary is kept in `other_sequences_<batch>.csv`.
 
 | Category | Result | Reads (main sequence) | What it means | Report card description |
 | --- | --- | --- | --- | --- |
-| <b>1</b> | PASS | > 200 | Only one sequence, more than 200 reads; no secondary sequence | A single sequence present (>200 reads) |
-| <b>2</b> | PASS | 50 - 200 | Only one sequence, 50 to 200 reads; no secondary sequence | A single sequence present (50 - 200 reads) |
-| <b>3</b> | PASS | 5 - 49 | Only one sequence, 5 to 49 reads; no secondary sequence | A single sequence present (5 - 49 reads) |
-| <b>4</b> | PASS | > 200 | Dominant sequence, more than 200 reads; non-conflicting secondary sequences with 5 or fewer reads | Multiple sequences present with one dominant (>200 reads); other sequences are supported by 5 or fewer reads |
-| <b>5</b> | PASS | 50 - 200 | Dominant sequence, 50 to 200 reads; non-conflicting secondary sequences with 5 or fewer reads | Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by 5 or fewer reads |
-| <b>6</b> | PASS | > 200 | Dominant sequence, more than 200 reads; conflicting secondary sequences with 5 or fewer reads | Multiple sequences present with one dominant (>200 reads); other sequences are supported by 5 or fewer reads |
-| <b>7</b> | PASS | 50 - 200 | Dominant sequence, 50 to 200 reads; conflicting secondary sequences with 5 or fewer reads | Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by 5 or fewer reads |
-| <b>8</b> | PASS | 5 or more | Dominant sequence, 5 or more reads; non-conflicting secondary sequences with more than 5 reads, all within 2% of the dominant sequence | Multiple sequences present but all differ by <2%; one sequence is dominant |
-| <b>9</b> | ON_HOLD | > 200 | Dominant sequence, more than 200 reads; secondary sequences with more than 5 reads | Multiple sequences present, further QC required |
-| <b>10</b> | ON_HOLD | 50 - 200 | Dominant sequence, 50 to 200 reads; secondary sequences with more than 5 reads | Multiple sequences present, further QC required |
-| <b>11</b> | ON_HOLD | 5 - 49 | Dominant sequence, 5 to 49 reads; secondary sequences present, any conflicting ones with 5 or fewer reads | Multiple sequences present, further QC required |
-| <b>12</b> | ON_HOLD | 5 - 49 | Dominant sequence, 5 to 49 reads; conflicting secondary sequences with more than 5 reads | Multiple sequences present, further QC required |
+| <b>1</b> | PASS | > 200 | Only one sequence; no other sequence at all, including weak ones | A single sequence present (>200 reads) |
+| <b>2</b> | PASS | 50 - 200 | Only one sequence; no other sequence at all, including weak ones | A single sequence present (50 - 200 reads) |
+| <b>3</b> | PASS | 5 - 49 | Only one sequence; no other sequence at all, including weak ones | A single sequence present (5 - 49 reads) |
+| <b>4</b> | PASS | > 200 | Other sequences all weak (under 5 reads) and within 2% of the main sequence | Multiple sequences present with one dominant (>200 reads); other sequences are supported by fewer than 5 reads |
+| <b>5</b> | PASS | 50 - 200 | Other sequences all weak and within 2% | Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by fewer than 5 reads |
+| <b>6</b> | PASS | > 200 | Other sequences all weak; at least one more than 2% away | Multiple sequences present with one dominant (>200 reads); other sequences are supported by fewer than 5 reads |
+| <b>7</b> | PASS | 50 - 200 | Other sequences all weak; at least one more than 2% away | Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by fewer than 5 reads |
+| <b>8</b> | PASS | 50 or more | Real secondaries (5 or more reads) all within 2% of the main sequence | Multiple sequences present but all differ by 2% or less; one sequence is dominant (50 or more reads) |
+| <b>17</b> | PASS | 5 - 49 | Other sequences all weak (under 5 reads) | Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads |
+| <b>19</b> | PASS | 50 or more | Far secondaries all judged not a second insect: same family (rule A), another family under 10% of the reads (release rule), or a possible NUMT; see `reason_19` | Multiple sequences present with one dominant (50 or more reads); the others are judged not to be a second insect |
+| <b>9</b> | ON_HOLD | > 200 | At least one far secondary not passed by the rules for category 19 | Multiple sequences present, further QC required |
+| <b>10</b> | ON_HOLD | 50 - 200 | At least one far secondary not passed by the rules for category 19 | Multiple sequences present, further QC required |
+| <b>11</b> | ON_HOLD | 5 - 49 | Real secondaries all within 2% of the main sequence | Multiple sequences present, further QC required |
+| <b>12</b> | ON_HOLD | 5 - 49 | At least one far secondary | Multiple sequences present, further QC required |
+| <b>20</b> | ON_HOLD | 5 or more | Main sequence still has a stop codon in every frame after BIP, and no clean same-family sequence could replace it | Possible NUMT: the sequence has a stop codon, further QC required |
 | <b>13</b> | FAILED | 0 | No sequence obtained | No sequence obtained |
 | <b>14</b> | FAILED | 1 - 4 | Arthropod sequence with fewer than 5 reads | Insufficient reads: arthropod sequence supported by fewer than 5 reads |
 | <b>15</b> | FAILED | any | Only non-arthropod sequences (e.g. Bovidae, human, Wolbachia, nematodes) | Non-arthropod sequence only |
-| <b>16</b> | EXCLUDED | any | Control mosquito well: the control mosquito (BOLD:AAA3436) is the main sequence and no other arthropod has 5 or more reads, or the mosquito has 200 or more reads and outnumbers any insect | Control mosquito detected |
+| <b>16</b> | EXCLUDED | any | Control mosquito well (step 2.6) | Control mosquito detected |
 
-<b>Table 1.</b> QC categories, results and report card descriptions (version 3.0, in development).
+<b>Table 1.</b> QC categories, results and report card descriptions (version 3.0), grouped by result: PASS, ON_HOLD, FAILED, EXCLUDED. The numbers are kept as before so outputs stay comparable across versions; category 18 is not used (merged into 17).
 
-- A sequence needs **5 or more reads** to count as a consensus sequence (categories 3, 11, 12). A secondary sequence with **5 or fewer reads** is treated as minor (categories 4 to 7); with **more than 5 reads** it needs checking (categories 8 to 12). Secondary sequences average 4.8 reads across batches, so 5 reads is within background contamination.
-- **Conflicting** = the secondary sequence belongs to a different family or order from the main sequence.
-- Categories 9 to 12 are **ON_HOLD** on the portal: the specimen has a usable sequence that needs checking before upload. (Earlier versions of this table called them "FAIL".)
-- Categories 13 to 16 are new in version 3.0. These specimens are removed before categories 1 to 12 are assigned. Until the QC script writes them itself, the category is worked out from the mBRAVE files by the flatfile build ([bioscan-qc-flatfile](https://github.com/sanger-tol/bioscan-qc-flatfile)). The script's internal check value "13 = no_category" will be renumbered when this is added.
+- A sequence needs **5 or more reads** to count (real). Sequences with **fewer than 5 reads** are weak (categories 4 to 7 and 17). Secondary sequences average 4.8 reads across batches, so fewer than 5 reads is within background contamination.
+- **Far secondary** = a real secondary more than 2% from the main sequence (see Glossary).
+- Categories 9 to 12 and 20 are **ON_HOLD** on the portal: the specimen has a usable sequence that needs checking before upload.
+- Categories 13 to 16 are written by the script with the reason (`qc_categories_<batch>.csv`).
+- PASS specimens on internal and BGE plates, controls and test runs are not sent to BOLD (`bold_upload`).
 
-The report displays the above table with the number of samples assigned to each category. The categories are also included in the final sample metadata. The Decision column indicates whether the samples assigned these categories are going to be included in the BOLD upload. 
+The report displays the above table with the number of samples assigned to each category. The categories are also included in the final sample metadata. The Decision column indicates whether the samples assigned these categories are going to be included in the BOLD upload.
 
 <p align="center">
   <img src="./qc-catogory-boxplot.png" alt="QC Report"/>
 </p>
-<b>Figure 3.</b> Number of samples assigned to each of the quality scores within 20 sequencing batches. The majority of samples are of good quality and contain neither conflicting nor secondary sequences. Samples within categories 9 to 12 will be examined further. 
+<b>Figure 3.</b> Number of samples assigned to each of the quality scores within 20 sequencing batches (version 1.0 categories). The majority of samples are of good quality and contain neither conflicting nor secondary sequences. Samples within categories 9 to 12 will be examined further.
 <br><br>
 <p align="center">
   <img src="./taxonomy_bias.png" alt="QC Report"/>
@@ -218,6 +305,6 @@ The report displays the above table with the number of samples assigned to each 
 3.1. This part contains:
 - Big heatmaps showing the number of sequenced reads per plate well.
 - Two similar heatmaps showing the read support for the consensus sequence. The first heatmap displays all retained consensus sequences, the second heatmap shows only the samples in which the decision category indicates they will be retained for BOLD upload.
-- Histogram showing the sequence length distribution across the retained samples. 
-- Tables with percentages of retained samples per partner, partner plate, and UMI plate. These tables are also saved as .csv files in the output directory. 
-- All partner plates and UMI plates displayed as heatmaps.
+- Histogram showing the sequence length distribution across the retained samples.
+- Tables with percentages of retained samples per partner, partner plate, and UMI plate. These tables are also saved as .csv files in the output directory.
+- All partner plates and UMI plates displayed as heatmaps, and the plate heatmaps by category.

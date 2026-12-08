@@ -1,6 +1,5 @@
 ---
 title: "`r paste('BIOSCAN QC Report:', Sys.getenv('batch_no'))`"
-author: "Alicja Witwicka"
 date: '`r Sys.Date()`'
 output:
   html_document: 
@@ -27,17 +26,12 @@ knitr::opts_chunk$set(
   comment = ""
 )
 ```
-```{bash, eval=TRUE}
-# Write environment variables [batch_path/output_path/batch_no] to a temporary file  
-echo "batch_path=$batch_path" > /tmp/env_vars.txt
-echo "output_path=$output_path" >> /tmp/env_vars.txt
-echo "batch_no=$batch_no" >> /tmp/env_vars.txt
-```
 ```{r read_temp_file}
-# Read environment variables from the file
-env_vars <- readLines("/tmp/env_vars.txt")
-env_list <- lapply(env_vars, function(x) strsplit(x, "=")[[1]][2])
-names(env_list) <- c("batch_path", "output_path", "batch_no")
+# version 3.0, full rerun
+# Settings from the environment (version 3.0, full rerun: was /tmp/env_vars.txt, which two jobs on one node shared)
+env_list <- list(batch_path = Sys.getenv("batch_path"), output_path = Sys.getenv("output_path"),
+                 batch_no = Sys.getenv("batch_no"))
+if (!all(nzchar(unlist(env_list)))) stop("batch_path, output_path and batch_no must be set in the environment")
 
 # Assign to individual variables
 batch_path <- env_list$batch_path
@@ -122,7 +116,8 @@ read_tsv_merge <- function(patch, files) {
 stats_upload <- function(patch, files) {
   stopifnot(length(files) >= 1)
   dplyr::bind_rows(lapply(files, function(f) {
-    read.table(paste(patch, f, sep = ""), sep = "\t", header = TRUE, fill = TRUE) %>%
+    # version 3.0, full rerun: comment.char = "" so a field starting with '#' (Group '#N/A') keeps the rest of the row
+    read.table(paste(patch, f, sep = ""), sep = "\t", header = TRUE, fill = TRUE, comment.char = "") %>%
       dplyr::select(
         Label, Count, Reads.Excised.from.Subsampling, Reads.in.Contigs, Contigs.Produced,
         Median.Read.Count.in.Contigs, Group, UMI.Plate.ID, Sample.Plate.ID,
@@ -401,7 +396,7 @@ sample_quantiles <- quantile(sample_stats$Count,
 total_sample_number <- sample_stats %>% pull(Label) %>% unique() %>% length()
 cat(
   paste(
-    "Number of samples in the batch (exclusing controls):", total_sample_number,
+    "Number of samples in the batch (excluding controls):", total_sample_number,
     "\nTotal number of partner plates:", sample_stats$Sample.Plate.ID %>% unique() %>% length(),
     "\nTotal number of sample reads:", sum(sample_stats$Count),
     "\n\nMaximum number of sample reads:", max(sample_stats$Count), "in sample:", 
@@ -470,10 +465,11 @@ sample_metadata <- cbind(sample_metadata, data.frame(zero_read_samples = length(
 ### Plate boxplots
 ```{r partner_plate_assessment, fig.align='center', fig.width=12, fig.height=5.5}
 # Merge the stats files
-lysate_n_cont$sample_type <- "l_n_cont"
-empty_n_cont$sample_type <- "e_n_cont"
-sample_stats$sample_type <- "sample"
-p_cont_stats$sample_type <- "p_cont"
+# version 3.0, full rerun: dplyr::mutate() also works when a table has no rows (batch3 has no LYSATE negatives)
+lysate_n_cont <- lysate_n_cont %>% dplyr::mutate(sample_type = "l_n_cont")
+empty_n_cont <- empty_n_cont %>% dplyr::mutate(sample_type = "e_n_cont")
+sample_stats <- sample_stats %>% dplyr::mutate(sample_type = "sample")
+p_cont_stats <- p_cont_stats %>% dplyr::mutate(sample_type = "p_cont")
 stats_table_comb <- dplyr::bind_rows(
   lysate_n_cont,
   empty_n_cont,
@@ -664,7 +660,7 @@ heatmapPlate <- function(plateIDs, statsDF, empty_list){
             axis.title = element_text(size = 7),
             axis.text = element_text(size = 6)) + theme_minimal()
     if (i != length(plateIDs)) {
-      plot <- plot + guides(fill = "none")
+      plot <- plot  # version 3.0, full rerun: keep the colour key on every plate (same fixed scale on all plates)
     }
     empty_list[[plate]] <- plot
   }
@@ -681,17 +677,68 @@ heatmapPlate <- function(plateIDs, statsDF, empty_list){
     plot_index <- plot_index + 2
   }
 }
+# ---- BIOSCAN QC version 3.0, full rerun: plate and well names (inserted into the Rmd by apply_v3run.py) ----
+# Plate = mBRAVE's Sample Plate ID, tidied; well = the last _A1-style part of the label (letter A-P, 1-2 digits, then
+# "_" or the end). Fallback for a missing plate: the label before the well. Labels seen in batches 3-66 and the PCR
+# test batches: HIRW_008_H11, TOL-BGKU-030_E8, MOZZ00000964A_D4, JHGS-002_B11, BSN_183_A_E7, BSN_161_A_45cycles_F7,
+# FRBX_025_rpt_E10, FRBX_003-SDC_E10, CONTROL_NEG_Q4_E1, CONTROL_NEG_CB1_Q2_A10, EDTA_PLATE_B8,
+# CONTROL_NEG_SQPP-42669-V_H10, NBGW_120_C1_batch39_50nL.
+suppressPackageStartupMessages(library(stringr))
+v3_plate <- function(spid, label) {
+  p <- trimws(as.character(spid))
+  p <- sub("^CONTROL_(NEG_|POS_)?(LYSATE_)?", "", p)   # early lab control plates (CONTROL_NEG_Q4 -> Q4)
+  p <- gsub(" *\\(rpt\\)", "_rpt", p)                   # FRBX_025 (rpt) -> FRBX_025_rpt
+  p <- gsub("[[:space:]]+", "_", p)
+  lab <- gsub("CONTROL_NEG_LYSATE_|CONTROL_NEG_|CONTROL_POS_LYSATE_|CONTROL_POS_|CONTROL_", "", as.character(label))
+  fb <- str_extract(lab, "^.*?(?=_[A-P][0-9]{1,2}(_|$))")
+  ifelse(is.na(p) | p %in% c("", "NA", "#N/A", "None"), fb, p)
+}
+v3_well_part <- function(label, part) {
+  m <- str_match_all(as.character(label), "_([A-P])([0-9]{1,2})(?=_|$)")
+  vapply(m, function(x) if (nrow(x)) x[nrow(x), part] else NA_character_, character(1))
+}
+v3_well_letter <- function(label) v3_well_part(label, 2)
+v3_well_number <- function(label) as.integer(v3_well_part(label, 3))
+# The real specimen behind a label, and what kind of extra run it was. Within a batch the QC keeps every label (and
+# its physical plate) separate, e.g. FRBX_025 and FRBX_025_rpt are two plates in batch3 and their wells must not
+# collide; specimen_id and run_variant let the concordance compare all runs of one specimen.
+#   FRBX_025_rpt_E10          -> FRBX_025_E10, "rpt"
+#   FRBX_003-SDC_E10          -> FRBX_003_E10, "SDC"
+#   BSN_161_A_45cycles_F7     -> BSN_161_A_F7, "45cycles"
+#   BSN_052_A_50nL_B12        -> BSN_052_A_B12, "50nL"
+#   NBGW_120_C1_batch39_50nL  -> NBGW_120_C1, "batch39_50nL"
+#   controls keep their CONTROL_ prefix; other labels are their own specimen_id with run_variant ""
+V3_PLATE_SUFFIX <- "(_rpt|-SDC|_[0-9]+cycles|_[0-9]+nL)+$"
+v3_specimen_parts <- function(label) {
+  label <- as.character(label)
+  m <- str_match(label, "^(.*)_([A-P][0-9]{1,2})((?:_[^_].*)?)$")   # plate part, well, text after the well
+  n <- nrow(m)
+  out <- data.frame(specimen_id = label, run_variant = rep("", n), stringsAsFactors = FALSE)
+  ok <- !is.na(m[, 1])
+  # the well must be the LAST _A1 part: if the tail itself holds a well, the regex took an earlier one
+  ok <- ok & !grepl("_[A-P][0-9]{1,2}(_|$)", m[, 4])
+  plate <- m[ok, 2]; well <- m[ok, 3]; tail <- sub("^_", "", m[ok, 4])
+  base <- sub(V3_PLATE_SUFFIX, "", plate)
+  suf <- substring(plate, nchar(base) + 1)
+  suf <- gsub("[_-]", "_", sub("^[_-]", "", suf))
+  variant <- ifelse(nzchar(suf) & nzchar(tail), paste(suf, tail, sep = "_"), paste0(suf, tail))
+  out$specimen_id[ok] <- paste(base, well, sep = "_")
+  out$run_variant[ok] <- variant
+  out
+}
+v3_specimen_id <- function(label) v3_specimen_parts(label)$specimen_id
+v3_run_variant <- function(label) v3_specimen_parts(label)$run_variant
+# ---- end of plate and well names ----
 stats_table_comb$Label2 <- gsub("CONTROL_NEG_LYSATE_|CONTROL_NEG_|CONTROL_POS_|CONTROL_", "", stats_table_comb$Label)
 stats_table_comb$Label2 <- gsub("-", "_", stats_table_comb$Label2)
 stats_table_comb <- stats_table_comb %>% 
   mutate(
-    plate_row = as.integer(str_extract(Label2, "\\d+$")),
-    plate_column = str_extract(Label2, "(?<=_)\\D(?=\\d+$)"),
+    # version 3.0, full rerun: well from the label's last _A1 part, plate from mBRAVE's Sample.Plate.ID (also gives
+    # random SQPP controls their real plate, e.g. NHMG_270); the label-derived plate is kept for reference
+    plate_row = v3_well_number(Label),       # well column number (this script calls it plate_row)
+    plate_column = v3_well_letter(Label),    # well row letter (this script calls it plate_column)
     partner_plate_from_label = str_extract(Label2, "^[^_]+_[^_]+"),
-    # Random controls carry an SQPP code in their label (CONTROL_NEG_SQPP-100479-I_F9);
-    # mBRAVE's Sample.Plate.ID gives their real partner plate (e.g. NHMG_270).
-    partner_plate = ifelse(grepl("^SQPP", Label2) & grepl("^[A-Za-z]+_[0-9]+$", Sample.Plate.ID),
-                           Sample.Plate.ID, partner_plate_from_label),
+    partner_plate = v3_plate(Sample.Plate.ID, Label),
     plate_number = str_extract(Label2, "(?<=_)[^_]+(?=_)"),
     # Whole plates of lab controls (Group "DNAP CONTROLS") have no partner plate; flagged for reference
     internal_control = grepl("DNAP", Group, ignore.case = TRUE),
@@ -755,8 +802,8 @@ seq_names_df <- seq_names_df %>%
 seq_names_df$pid2 <- gsub("CONTROL_NEG_LYSATE_|CONTROL_NEG_|CONTROL_POS_|CONTROL_", "", seq_names_df$pid)
 seq_names_df <- seq_names_df %>% 
   mutate(
-    plate_row = as.integer(str_extract(pid2, "\\d+$")),
-    plate_column = str_extract(pid2, "(?<=_)\\D(?=\\d+$)"),
+    plate_row = v3_well_number(pid),      # version 3.0, full rerun: well from the label's last _A1 part
+    plate_column = v3_well_letter(pid),
     partner_plate = str_extract(pid2, "^[^_]+"),
     plate_number = str_extract(pid2, "(?<=_)[^_]+(?=_)")
   )
@@ -780,6 +827,9 @@ sequences_df <- sequences_df %>% filter(id %in% qc_AM$id)
 qc_AM_seq <- merge(qc_AM, sequences_df, by = "id")
 qc_AM_seq <- qc_AM_seq %>% dplyr::select(id, pid.x, run_primary, rep_count_primary, id_similarity_primary, p_primary.x, c_primary.x, o_primary.x, f_primary.x, g_primary.x, s_primary.x, otu_primary.x, assignment, Contig_ID, Date, pid2, plate_row, plate_column, partner_plate, plate_number, sequence )
 colnames(qc_AM_seq) <- c("id", "pid", "run_primary", "rep_count_primary", "id_similarity_primary", "p_primary", "c_primary", "o_primary", "f_primary", "g_primary", "s_primary", "otu_primary", "assignment", "Contig_ID", "Date", "pid2", "plate_row", "plate_column", "partner_plate", "plate_number", "sequence")
+# version 3.0, full rerun: mBRAVE's own main sequence (contig) per specimen, before any QC step changes it
+v3_mbrave_main <- qc_AM_seq %>% filter(assignment == "primary") %>% distinct(pid, .keep_all = TRUE) %>%
+  transmute(pid, mbrave_main_contig = as.character(Contig_ID))
 
 # Remove failed samples - samples with no reads at all! 
 qc_AM_seq <- qc_AM_seq %>% filter(!(pid %in% failed_samples))
@@ -926,11 +976,15 @@ NOTE: the above samples are automatically removed if: <br>
 <br><br>
 Distribution of reads in negative controls
 ```{r negative_control_contamination_histogram, fig.align='center', fig.width=3.7, fig.height=2}
-qc_AM$Sample.Plate.ID <- paste(qc_AM$partner_plate, qc_AM$plate_number, sep = "_")
-sqpp_rows <- grepl("SQPP", qc_AM$pid) & qc_AM$pid %in% plate_lookup$Label
-qc_AM$Sample.Plate.ID[sqpp_rows] <- plate_lookup$partner_plate[match(qc_AM$pid[sqpp_rows], plate_lookup$Label)]
-qc_AM$partner_group <- qc_AM$partner_plate
-qc_AM$partner_group[sqpp_rows] <- sub("_.*", "", qc_AM$Sample.Plate.ID[sqpp_rows])
+# version 3.0, full rerun: every sequence gets its plate from mBRAVE's Sample.Plate.ID (via the stats table);
+# the label-built name is only a fallback for a label missing from the stats files
+qc_AM$Sample.Plate.ID <- plate_lookup$partner_plate[match(qc_AM$pid, plate_lookup$Label)]
+v3_no_plate <- is.na(qc_AM$Sample.Plate.ID)
+qc_AM$Sample.Plate.ID[v3_no_plate] <- paste(qc_AM$partner_plate, qc_AM$plate_number, sep = "_")[v3_no_plate]
+if (any(v3_no_plate)) cat(paste0("Sequences whose label is not in the stats files (plate from the label): ",
+                                 length(unique(qc_AM$pid[v3_no_plate])), " specimens\n"))
+sqpp_rows <- grepl("SQPP", qc_AM$pid)
+qc_AM$partner_group <- sub("[_-].*", "", qc_AM$Sample.Plate.ID)
 n_cont_samples_qc_AM <- qc_AM %>% filter(pid %in% n_cont_stats$Label) 
 # Calculate the maximum y value for both primary and secondary data
 combined_data <- n_cont_samples_qc_AM %>% filter(assignment %in% c("primary", "secondary"))
@@ -1050,7 +1104,9 @@ contamination_n_cont_df %>% filter(!(f_primary == "Bovidae")) %>% arrange(rep_co
 ```
 ```{r contamination_map_umi, fig.align='center', fig.width=18, fig.height=15}
 # UMI 
+v3_pids_before_umi <- unique(qc_AM$pid)  # version 3.0, tranche 1: record specimens dropped by this merge
 qc_AM <- merge(qc_AM, (umi_plates %>% dplyr::select(pid, UMI.Plate.ID, Forward.UMI.Label, Reverse.UMI.Label, Well.Coordinate)), by = "pid")
+v3_removed_no_umi <- setdiff(v3_pids_before_umi, unique(qc_AM$pid))
 # Split the data frame into a list by partner plate ID 
 control_sequences_list <- split(qc_AM, qc_AM$UMI.Plate.ID)
 # Remove plates that do not have contaminated negative controls
@@ -1153,7 +1209,7 @@ only_primary_chimera <- pid_counts %>%
 chimera_primary_retained <- chimera_primary %>% filter(assignment == "primary" & rep_count_primary > 4) %>% filter(pid %in% only_primary_chimera$pid) %>% dplyr::select(pid, rep_count_primary, id_similarity_primary, p_primary, c_primary, o_primary, f_primary, g_primary, s_primary) %>% arrange(-rep_count_primary)
 
 cat(paste("Number of samples with only primary chimeric sequence recognised:", nrow(only_primary_chimera),
-          "\nWe do not know how mBRAVE recognises chimeras - for now ony samples represented by less than 5 reads get removed\nRetained samples:"),
+          "\nWe do not know how mBRAVE recognises chimeras - for now only samples represented by less than 5 reads get removed\nRetained samples:"),
 if(nrow(chimera_primary_retained) > 0){
 print(nrow(chimera_primary_retained))
 } else {cat("None")}
@@ -1225,11 +1281,12 @@ colnames(selected_primary_sub) <- c("pid", "primary_sequence")
 # Levenshtein distance - find the most similar sequence 
 most_similar_sequences <- no_tax_samples %>%
   filter(Contig_ID != 1) %>%
+  filter(as.numeric(rep_count_primary) >= 5) %>%  # version 3.0, tranche 1: a replacement main needs 5 or more reads
   filter(!(str_detect(otu_primary, "chimera"))) %>%
   inner_join(selected_primary_sub, by = "pid") %>%
   rowwise() %>%
   mutate(distance = stringdist::stringdist(sequence, primary_sequence, method = "lv")) %>%
-  group_by(pid) %>% arrange(-distance) %>% 
+  group_by(pid) %>% arrange(distance) %>%  # version 3.0, tranche 1 fix: was arrange(-distance) = MOST different 
   slice_head(n = 1) %>%
   ungroup() %>%
   dplyr::select(-primary_sequence)  
@@ -1271,9 +1328,16 @@ cat(paste("Number of samples with no taxonomy assigned that will be replaced wit
           "\nOther sequences with no taxonomy assigned to the primary sequence will remain unchanged."))
 # Replace the data 
 keep_no_tax <- most_similar_sequences %>% filter(assignment == "secondary") %>% dplyr::select(-distance)
-keep_no_tax$assignment <- "primary"
-qc_tsv_no_cont <- qc_tsv_no_cont %>% filter(!(pid %in% keep_no_tax))
-qc_tsv_no_cont <- rbind(qc_tsv_no_cont, keep_no_tax)
+# Version 3.0, tranche 1 fix: the previous code (filter(!(pid %in% keep_no_tax)) then rbind) removed nothing, so these
+# specimens had two primary rows and the new main sequence was also still a secondary. Now the chosen secondary
+# becomes the main sequence and the old (no-taxonomy) main sequence is kept as a secondary sequence.
+v3_no_tax_old_main <- qc_tsv_no_cont %>% filter(pid %in% keep_no_tax$pid & assignment == "primary") %>%
+  transmute(pid, Contig_ID = as.character(Contig_ID))
+qc_tsv_no_cont <- qc_tsv_no_cont %>%
+  mutate(assignment = case_when(
+    paste(pid, Contig_ID) %in% paste(keep_no_tax$pid, keep_no_tax$Contig_ID) ~ "primary",
+    pid %in% keep_no_tax$pid & assignment == "primary" ~ "secondary",
+    TRUE ~ assignment))
 # Add to metadata 
 sample_metadata <- cbind(sample_metadata, data.frame(no_short_seq_replaced = length(unique(most_similar_sequences_display$pid))))
 ```
@@ -1305,11 +1369,12 @@ cat(paste(length(unique(non_arth_primary_samples$pid)), "wells had primary non-A
 # Exclude the non-Arthropod primary hits 
 qc_tsv_arthropod_primary <- qc_tsv_no_cont %>% filter(!(assignment == "primary" & pid %in% non_arth_primary_samples$pid))
 # Replace the primary sequence 
-for(i in seq_len(nrow(qc_tsv_no_arth_prim))) {
-  row <- qc_tsv_no_arth_prim[i, ]
-  qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>%
-    mutate(assignment = if_else(pid == row$pid & otu_primary == row$otu_primary, "primary", assignment))
-}
+# Version 3.0, tranche 1 fix: match the chosen secondary by its contig (matching by OTU made two primaries when
+# two secondaries shared an OTU)
+qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>%
+  mutate(assignment = if_else(paste(pid, Contig_ID) %in% paste(qc_tsv_no_arth_prim$pid, qc_tsv_no_arth_prim$Contig_ID),
+                              "primary", assignment))
+removed_non_arthropod <- setdiff(unique(non_arth_primary_samples$pid), unique(qc_tsv_no_arth_prim$pid))  # category 15
 # Remove everything that is not an arthropod at this point
 qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(p_primary == "Arthropoda" | p_primary == "None")
 # Add to metadata
@@ -1324,7 +1389,7 @@ anopheles_pids <- unique(c(anopheles_pids, (qc_tsv_arthropod_primary %>% filter(
 anopheles_samples_all <- qc_tsv_arthropod_primary %>% filter(str_detect(pid, "CAMP")) %>% filter(otu_primary == "BOLD:AAA3436" | g_primary == "Anopheles")
 # How many per plate / batch
 cat(paste("Total number of wells with Anopheles reads:", length(anopheles_pids)))
-anopheles_samples_all$plate <- paste(anopheles_samples_all$partner_plate, anopheles_samples_all$plate_number, sep = "_")
+anopheles_samples_all$plate <- anopheles_samples_all$Sample.Plate.ID  # version 3.0, full rerun: mBRAVE plate
 ano_table <- anopheles_samples_all %>% dplyr::select(partner_plate, plate, assignment) %>%
   group_by(plate, assignment) %>%
   summarise(sample_number = n(), .groups = 'drop') 
@@ -1348,20 +1413,659 @@ anopheles_df_to_remove <- as.data.frame(anopheles_df_to_remove, stringsAsFactors
 # knitr::kable(anopheles_df_to_remove %>% arrange(-Count), col.names = c("Partner", "Plate", "No. Anopheles primary sequences with 200 + reads"), format = "html") %>%
 #   kableExtra::kable_styling(full_width = FALSE, position = "center")
 # }
-samples_to_rewrite <- anopheles_samples_all %>% filter(!(pid %in% anopheles_samples_to_remove)) %>% 
-  filter(otu_primary != "BOLD:AAA3436") %>% 
-  group_by(pid) %>% arrange(-rep_count_primary) %>% slice_head(n = 1)
-samples_to_rewrite$assignment <- "primary"
-qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(!(pid %in% anopheles_pids))
-qc_tsv_arthropod_primary <- rbind(qc_tsv_arthropod_primary, samples_to_rewrite)
-qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(otu_primary != "BOLD:AAA3436") 
+# Version 3.0, tranche 1 (changed 24 Nov 2026). The previous code rebuilt every well with a mosquito sequence from
+# ONE row (its strongest other sequence), so all other secondaries in those wells were not kept, and wells with a
+# mosquito main sequence outside CAMP plates did not keep their main row. Every well with mosquito reads is now recorded
+# (mosquito_reads), on every plate. What happens next depends on the rule set (QC_RULES):
+#   documented (tranche 1a): the control-mosquito rows are removed on every plate and the rest of the well is kept;
+#     where the mosquito was the main sequence, the strongest remaining sequence becomes the main sequence. A well
+#     is EXCLUDED (category 16) only if the mosquito had 5 or more reads and no other arthropod sequence has 5 or
+#     more reads.
+#   v3 (tranche 1b, 27 Nov 2026 review): the mosquito is kept and counts like any other arthropod sequence. A well
+#     whose main sequence is the mosquito (5 or more reads) is EXCLUDED (16) if the mosquito has 200 or more reads
+#     or no other arthropod sequence has 5 or more reads; otherwise the usual rules apply.
+qc_rules <- Sys.getenv("QC_RULES", "documented")
+if (!qc_rules %in% c("documented", "v3")) stop("QC_RULES must be 'documented' or 'v3', not '", qc_rules, "'")
+mosquito_wells <- qc_tsv_arthropod_primary %>% filter(otu_primary == "BOLD:AAA3436") %>%
+  group_by(pid) %>%
+  summarise(mosquito_reads = max(as.numeric(rep_count_primary)), mosquito_is_primary = any(assignment == "primary"),
+            .groups = "drop")
+other_arthropod_max <- qc_tsv_arthropod_primary %>% filter(otu_primary != "BOLD:AAA3436" & p_primary == "Arthropoda") %>%
+  group_by(pid) %>% summarise(other_max = max(as.numeric(rep_count_primary)), .groups = "drop")
+if (qc_rules == "v3") {
+  removed_mosquito <- mosquito_wells %>% filter(mosquito_is_primary) %>% left_join(other_arthropod_max, by = "pid") %>%
+    filter(mosquito_reads >= 5) %>%   # a mosquito primary with fewer than 5 reads is a failed well (14), not a mosquito well
+    filter(mosquito_reads >= 200 | is.na(other_max) | other_max < 5) %>% pull(pid) %>% unique()
+  qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(!(pid %in% removed_mosquito))  # category 16
+} else {
+  removed_mosquito <- mosquito_wells %>% left_join(other_arthropod_max, by = "pid") %>%
+    filter(mosquito_reads >= 5 & (is.na(other_max) | other_max < 5)) %>% pull(pid) %>% unique()
+  qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(!(pid %in% removed_mosquito))  # category 16
+  mosquito_lost_main <- qc_tsv_arthropod_primary %>% filter(otu_primary == "BOLD:AAA3436" & assignment == "primary") %>%
+    pull(pid) %>% unique()
+  qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(otu_primary != "BOLD:AAA3436")
+  # wells left with nothing once the mosquito rows (fewer than 5 reads) are removed: category 14, not "no reason"
+  mosquito_only_low <- setdiff(mosquito_wells$pid, c(removed_mosquito, unique(qc_tsv_arthropod_primary$pid)))
+  mosquito_new_main <- qc_tsv_arthropod_primary %>% filter(pid %in% mosquito_lost_main) %>%
+    group_by(pid) %>% slice_max(as.numeric(rep_count_primary), n = 1, with_ties = FALSE) %>% ungroup() %>%
+    dplyr::select(pid, Contig_ID)
+  qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>%
+    mutate(assignment = ifelse(paste(pid, Contig_ID) %in% paste(mosquito_new_main$pid, mosquito_new_main$Contig_ID),
+                               "primary", assignment))
+}
+cat(paste0("QC rules: ", qc_rules, ". Wells with control mosquito reads (all plates): ", nrow(mosquito_wells),
+           "; excluded as mosquito wells (category 16): ", length(removed_mosquito),
+           "; kept and categorised as usual: ", nrow(mosquito_wells) - length(removed_mosquito), "\n")) 
 cat(paste(
           "Number of primary African Anopheline hits [200 or more reads]:", length(anopheles_samples_to_remove),
           "\nNOTE: All primary mosquito samples removed!"))
 ```
+```{r bip_stop_codon_step}
+# Version 3.0, tranche 2: stop codons (only when QC_RULES=v3 and QC_STEPS includes bip; otherwise nothing changes).
+# The batch was read from the BIP-corrected copy: every sequence with a stop codon in every reading frame (genetic
+# code 5, both strands) went to BIP v1.1.0, and a correction was written into the .fas only if BIP tagged it autoedit
+# (not STOP/indel), with 1-3 internal fixes (missing base = N, extra homopolymer base deleted), mBRAVE's ends kept,
+# and the result stop-free. Here:
+#   0. corrections are used only for sequences with 5 or more reads: weaker ones get their original sequence back;
+#   1. step 2.4: the old main sequence (no taxonomy) comes back if it is stop-free and its family can be inferred
+#      (closest named main sequence in the batch within 5%);
+#   2. a main sequence (5 or more reads) that still has a stop codon in every frame is replaced by a stop-free named
+#      arthropod secondary with 5 or more reads (not chimera, not the control mosquito, same family if the main is
+#      named), choosing the most reads, then the length closest to 658 bp, then fewest Ns;
+#   3. otherwise the specimen is category 20 (possible NUMT, ON_HOLD).
+# ---- BIOSCAN QC version 3.0, tranche 1: categories (functions) ----
+# Inserted into QCBioscan_rerun.Rmd by apply_tranche1.py, and sourced by test_categories_v3.R.
+# Needs dplyr and Biostrings (both loaded by the QC script).
+#
+# Terms
+#   main sequence      the specimen's sequence (primary row), 5 or more reads
+#   real secondary     another arthropod (or unidentified) sequence in the well with 5 or more reads
+#   weak sequence      another arthropod (or unidentified) sequence with fewer than 5 reads: recorded, not deleted
+#   within 2%          overlap distance to the primary sequence of 2% or less: differences counted only over the part
+#                      both sequences cover, and the overlap must be at least 500 bases and at least 80% of the
+#                      shorter sequence. "More than 2%" includes pairs that overlap too little to compare.
+#   other family       family or order differs (recorded as a label only; NOT used for the categories, because
+#                      mBRAVE names are missing for many sequences and a missing name used to count as no conflict)
+#   same family named  both sequences carry an mBRAVE family name and it is the same (rule A, 1b only)
+# Non-arthropod sequences and chimeric secondaries are removed earlier in the QC and do not count as other
+# sequences.
+#
+# Two rule sets (split agreed 2 Dec 2026), chosen with the environment variable QC_RULES:
+#   documented (tranche 1a, default)  the QC as the README documents it: "conflicting" = more than 2% different
+#                                     (glossary), 5 reads is a real sequence (team decision), categories 1-16 only.
+#                                     A 5-49 read main sequence with other sequences is ON_HOLD: 11 if they are all
+#                                     weak and within 2%, otherwise 12 (Table 1: "any other secondary reads").
+#                                     Control mosquito rows are removed (every plate) before the categories.
+#   v3        (tranche 1b)            design changes on top: categories 17/18 (5-49 read main, only weak extras:
+#                                     PASS); 11 = real secondaries all within 2%; the control mosquito is kept and
+#                                     counts like any other arthropod sequence (27 Nov 2026 review); rule A (2 Dec
+#                                     2026): a 50+ read main whose real secondaries more than 2% away all carry the
+#                                     same mBRAVE family name as the primary (both named) is new category 19 (PASS)
+#                                     instead of 9/10; 8 stays "all within 2%". A 5-49 read main with such
+#                                     secondaries stays 12 (ON_HOLD).
+# Categories 1-10 are the same under both except that 1b moves rule-A specimens from 9/10 to 19; 11/12 differ for 5-49 read mains.
+v3_rules <- function() {
+  r <- Sys.getenv("QC_RULES", "documented")
+  if (!r %in% c("documented", "v3")) stop("QC_RULES must be 'documented' (tranche 1a) or 'v3' (tranche 1b), not '", r, "'")
+  r
+}
+
+suppressPackageStartupMessages({ library(dplyr); library(Biostrings) })
+
+# Overlap distance (overlapdist/overlap_distance.R, tested 8/8)
+.v3_ov_one <- function(a, b, min_overlap_frac, min_overlap_bp) {
+  if (is.na(a) || is.na(b) || !nzchar(a) || !nzchar(b))
+    return(c(NA_real_, NA_real_, NA_real_, NA_real_))
+  aln <- pairwiseAlignment(DNAString(a), DNAString(b), type = "overlap",
+                           substitutionMatrix = nucleotideSubstitutionMatrix(match = 1, mismatch = -1, baseOnly = FALSE),
+                           gapOpening = 0, gapExtension = 2)
+  p <- strsplit(as.character(pattern(aln)), "")[[1]]
+  s <- strsplit(as.character(subject(aln)), "")[[1]]
+  gap <- p == "-" | s == "-"
+  mism <- !gap & p != s & p != "N" & s != "N"
+  ov <- length(p)
+  c(sum(gap) + sum(mism), ov, if (ov > 0) 100 * (sum(gap) + sum(mism)) / ov else NA_real_,
+    as.numeric(ov >= min_overlap_bp && ov >= min_overlap_frac * min(nchar(a), nchar(b))))
+}
+overlap_distance <- function(a, b, min_overlap_frac = 0.8, min_overlap_bp = 500) {
+  stopifnot(length(a) == length(b))
+  if (length(a) == 0)
+    return(data.frame(differences = numeric(0), overlap = numeric(0), pct = numeric(0), comparable = logical(0)))
+  m <- matrix(mapply(.v3_ov_one, a, b, MoreArgs = list(min_overlap_frac = min_overlap_frac, min_overlap_bp = min_overlap_bp),
+                     USE.NAMES = FALSE), ncol = 4, byrow = TRUE)
+  data.frame(differences = m[, 1], overlap = m[, 2], pct = m[, 3], comparable = m[, 4] == 1)
+}
+
+# Sequence clean-up for the alignment: no gaps or spaces, upper case, any other letter (IUPAC codes) -> N
+v3_clean <- function(x) gsub("[^ACGTN]", "N", toupper(gsub("[-.[:space:]]", "", as.character(x))))
+v3_none <- function(x) { x <- as.character(x); x[is.na(x) | x == ""] <- "None"; x }
+v3_other_family <- function(o, f, main_o, main_f) {
+  o <- v3_none(o); f <- v3_none(f); main_o <- v3_none(main_o); main_f <- v3_none(main_f)
+  (f != "None" & main_f != "None" & f != main_f) | (o != "None" & main_o != "None" & o != main_o)
+}
+# Rule A (tranche 1b, agreed 2 Dec 2026; category 19): both sequences carry an mBRAVE family name and it is the same family.
+# A missing name never counts as the same family. Evidence: docs/changes/tranche1_split_plan.md (sequence tests and image checks 1-3).
+v3_same_family_named <- function(f, main_f) {
+  f <- v3_none(f); main_f <- v3_none(main_f)
+  f != "None" & main_f != "None" & f == main_f
+}
+
+# ---- Optional 1b steps (agreed 2 Dec 2026), each switched on by name in QC_STEPS (comma separated), v3 rules only,
+# so every step can be run and measured on its own:
+#   infer15    (tranche 1c) rule A with inferred families and a 15% cap: a family missing on either sequence is taken
+#              from the closest NAMED main sequence in the batch if it is within 5% (checked on named mains: right in
+#              99.9-100% of cases); a same-family far secondary counts as passed only if it is within 15% of the main
+#              (holds NTML_020_G2, two Cecidomyiidae 21% apart seen as two insects).
+#   release10  (tranche 1d) a far secondary of another named family with under 10% of the main's reads does not count
+#              (6 Dec 2026: no parasitoid/predator exception; that list is R&D only, step parapred10 and column
+#              parapred_pair / real_far_released_parapred) (image checks 4-5: 0 of 67 whole specimens
+#              with two insects). Applied to all sample types for now (organism part is not read by the QC).
+#   bip        (tranche 2) the QC runs on the BIP-corrected copy of the batch; a main sequence that still has a stop
+#              codon in every frame is replaced (bip_stop_codon_step) or is category 20 (possible NUMT, ON_HOLD), and a
+#              far secondary with a stop codon in every frame (possible NUMT) does not count (image check 6: 0 of 34).
+# Without steps, rule A is as coded in 1b (same named family, no cap). Evidence: docs/changes/tranche1_split_plan.md and
+# the "QC v3 evidence by category" document.
+v3_steps <- function() {
+  s <- trimws(strsplit(Sys.getenv("QC_STEPS", ""), ",")[[1]])
+  s <- s[nzchar(s)]
+  bad <- setdiff(s, c("infer15", "infer5", "cap15", "release10", "parapred10", "bip"))
+  if (length(bad)) stop("unknown QC_STEPS: ", paste(bad, collapse = ", "), " (allowed: infer5, cap15, infer15, release10, bip)")
+  s
+}
+# Steps split for the full rerun (6 Dec 2026): infer5 = inferred family names (closest named main within 5%),
+# cap15 = the 15% cap on rule A (R&D, not in the official category). infer15 (the 1c test runs) = infer5 + cap15.
+v3_has_infer <- function(steps) any(c("infer5", "infer15") %in% steps)
+v3_has_cap <- function(steps) any(c("cap15", "infer15") %in% steps)
+# Families whose DNA can be inside another insect (parasitoids, parasites, predators). R&D only (6 Dec 2026): labels
+# pairs (parapred_pair) and, with step parapred10, holds them as before. Same lists as the image checks (make_image_check5.py).
+v3_parapred_families <- c(
+  "Braconidae", "Ichneumonidae", "Platygastridae", "Diapriidae", "Scelionidae", "Encyrtidae", "Pteromalidae",
+  "Eulophidae", "Mymaridae", "Ceraphronidae", "Megaspilidae", "Figitidae", "Proctotrupidae", "Dryinidae", "Bethylidae",
+  "Aphelinidae", "Trichogrammatidae", "Eupelmidae", "Torymidae", "Eurytomidae", "Chalcididae", "Ormyridae",
+  "Perilampidae", "Eucharitidae", "Signiphoridae", "Tetracampidae", "Mymarommatidae", "Heloridae", "Evaniidae",
+  "Gasteruptiidae", "Aulacidae", "Chrysididae", "Embolemidae", "Cynipidae", "Ibaliidae", "Chalcidoidea_incertae_sedis",
+  "Tachinidae", "Pipunculidae", "Conopidae", "Bombyliidae", "Acroceridae", "Sarcophagidae", "Cecidomyiidae", "Phoridae",
+  "Ceratopogonidae", "Empididae", "Hybotidae", "Dolichopodidae", "Asilidae", "Scathophagidae", "Coccinellidae",
+  "Anthocoridae", "Nabidae", "Reduviidae", "Carabidae", "Staphylinidae", "Cantharidae", "Formicidae", "Vespidae",
+  "Crabronidae", "Pompilidae", "Chrysopidae", "Hemerobiidae", "Raphidiidae", "Lycosidae", "Linyphiidae", "Araneidae",
+  "Tetragnathidae", "Theridiidae", "Salticidae", "Thomisidae")
+v3_is_parapred <- function(f, main_f, o, main_o)   # R&D label only (6 Dec 2026): either sequence in a listed family/order
+  (f %in% v3_parapred_families) | (main_f %in% v3_parapred_families) | (o %in% v3_parapred_orders) | (main_o %in% v3_parapred_orders)
+v3_parapred_orders <- c("Strepsiptera", "Mesostigmata", "Trombidiformes", "Sarcoptiformes", "Ixodida", "Psocodea",
+                        "Siphonaptera", "Araneae", "Odonata", "Opiliones", "Pseudoscorpiones", "Neuroptera")
+
+# TRUE if the sequence has at least one reading frame (3 frames, both strands) without a stop codon under NCBI
+# genetic code 5 (invertebrate mitochondrial: stops TAA and TAG). Same rule as stopcodon.has_stop_free_orf().
+v3_stop_free <- function(seqs) {
+  code5 <- getGeneticCode("5")
+  vapply(as.character(seqs), function(s) {
+    if (is.na(s) || nchar(s) < 3) return(FALSE)
+    d <- DNAString(s)
+    for (x in list(d, reverseComplement(d))) for (f in 0:2) {
+      n <- length(x) - f
+      n <- n - n %% 3
+      if (n < 3) next
+      aa <- as.character(suppressWarnings(translate(subseq(x, f + 1, f + n), genetic.code = code5,
+                                                    if.fuzzy.codon = "X", no.init.codon = TRUE)))
+      if (!grepl("*", aa, fixed = TRUE)) return(TRUE)
+    }
+    FALSE
+  }, logical(1), USE.NAMES = FALSE)
+}
+
+.v3_kmers <- function(s, k = 15, step = 1) {
+  n <- nchar(s)
+  if (is.na(n) || n < k) return(character(0))
+  st <- seq(1, n - k + 1, by = step)
+  substring(s, st, st + k - 1)
+}
+# Family of the closest named main sequence in the batch, if within max_pct (overlap distance), else "None".
+# seqs: sequences to name; exclude: their specimen (its own main is never used); main_info: v3_main_info().
+v3_infer_family <- function(seqs, exclude, main_info, max_pct = 5, n_cand = 8) {
+  out <- rep("None", length(seqs))
+  if (!length(seqs)) return(out)
+  named <- main_info[main_info$main_f != "None" & nchar(main_info$main_seq) >= 500, ]
+  if (!nrow(named)) return(out)
+  km <- lapply(named$main_seq, .v3_kmers, step = 3)
+  idx_k <- unlist(km)
+  idx_j <- rep(seq_len(nrow(named)), lengths(km))
+  seqs <- gsub("N", "", seqs, fixed = TRUE)   # an N is a base BIP put back but could not name: leave it out here
+  for (i in seq_along(seqs)) {
+    q <- unique(.v3_kmers(seqs[i]))
+    if (!length(q)) next
+    hits <- idx_j[idx_k %in% q]
+    hits <- hits[named$pid[hits] != exclude[i]]
+    if (!length(hits)) next
+    cand <- as.integer(names(sort(table(hits), decreasing = TRUE)))[seq_len(min(n_cand, length(unique(hits))))]
+    best <- Inf
+    for (j in cand) {
+      r <- .v3_ov_one(named$main_seq[j], seqs[i], 0.8, 500)
+      if (!is.na(r[4]) && r[4] == 1 && r[3] < best) { best <- r[3]; fam <- named$main_f[j] }
+    }
+    if (best <= max_pct) out[i] <- fam
+  }
+  out
+}
+
+# Which far real secondaries do not count against the specimen (column pass_far), and why (pass_reason).
+# Within-2% secondaries are not far. steps: v3_steps(). Rule A as coded when infer15 is off.
+v3_rule_flags <- function(real, main_info, steps = v3_steps(), fams = NULL) {
+  # fams: optional data frame (main_f_used, sec_f_used) from an earlier call with inferred names, so the inference
+  # (the slow part) runs once when the option columns are computed
+  if (nrow(real) == 0)
+    return(real %>% mutate(main_f_used = character(0), sec_f_used = character(0), parapred_pair = logical(0), pass_far = logical(0),
+                           pass_reason = character(0)))
+  far <- !real$within_2pct
+  main_f_used <- real$main_f
+  sec_f_used <- v3_none(real$f_primary)
+  if (v3_has_infer(steps) && !is.null(fams)) {
+    main_f_used <- fams$main_f_used; sec_f_used <- fams$sec_f_used
+  } else if (v3_has_infer(steps)) {
+    need_m <- far & main_f_used == "None"
+    if (any(need_m)) {
+      mm <- unique(real$pid[need_m])
+      inf <- setNames(v3_infer_family(main_info$main_seq[match(mm, main_info$pid)], mm, main_info), mm)
+      main_f_used[need_m] <- inf[real$pid[need_m]]
+    }
+    need_s <- far & sec_f_used == "None"
+    if (any(need_s)) sec_f_used[need_s] <- v3_infer_family(v3_clean(real$sequence[need_s]), real$pid[need_s], main_info)
+  }
+  same <- main_f_used != "None" & sec_f_used != "None" & main_f_used == sec_f_used
+  if (v3_has_cap(steps)) same <- same & !is.na(real$comparable) & real$comparable & !is.na(real$pct) & real$pct <= 15
+  release <- rep(FALSE, nrow(real))
+  if ("release10" %in% steps) {
+    o <- v3_none(real$o_primary); f <- v3_none(real$f_primary)
+    # 6 Dec 2026 (Lyndall): the parasitoid/predator list is R&D, not part of the categories. The release rule applies
+    # to every pair of named families; step "parapred10" (R&D option column only) re-applies the old exclusion.
+    release <- !same & f != "None" & real$main_f != "None" & f != real$main_f &
+      !is.na(real$reads / real$main_reads) & real$reads / real$main_reads < 0.10
+    if ("parapred10" %in% steps) release <- release & !v3_is_parapred(f, real$main_f, o, real$main_o)
+  }
+  numt <- rep(FALSE, nrow(real))
+  if ("bip" %in% steps && any(far)) numt[far] <- !v3_stop_free(v3_clean(real$sequence[far]))
+  real %>% mutate(main_f_used = main_f_used, sec_f_used = sec_f_used,
+                  parapred_pair = v3_is_parapred(v3_none(real$f_primary), real$main_f, v3_none(real$o_primary), real$main_o),
+                  pass_far = far & (same | release | numt),
+                  pass_reason = case_when(!far ~ "", same ~ "same family", release ~ "minor other family",
+                                          numt ~ "possible NUMT", TRUE ~ ""))
+}
+
+# Tranche 2 (bip): stop-codon step on all arthropod sequences of the batch (before step 2.5), read from the BIP-corrected
+# copy. df: qc_tsv_arthropod_primary (primary and secondary rows); bip_corr: the bip_corrections*.csv rows (apply_bip.py);
+# old24: v3_no_tax_old_main (pid, Contig_ID) from step 2.4. Returns list(df, replaced, possible_numt, old24, counts).
+#   0. BIP corrections are used only for sequences with 5 or more reads (weaker ones get the original back);
+#   1. step 2.4 undone where the former main sequence is stop-free and its family can be inferred (within 5%);
+#   2. a main sequence (5+ reads) still with a stop codon in every frame is replaced by a stop-free named arthropod
+#      secondary with 5+ reads (not chimera, not the control mosquito, same family if the main is named):
+#      most reads, then length closest to 658 bp, then fewest Ns (changed 3 Dec 2026: was length first);
+#   3. otherwise its specimen goes to possible_numt (category 20).
+v3_bip_step <- function(df, bip_corr, old24 = data.frame(pid = character(0), Contig_ID = character(0))) {
+  df <- df %>% ungroup()
+  replaced <- data.frame(pid = character(0), old_contig = character(0), new_contig = character(0),
+                         replacement_reason = character(0), stringsAsFactors = FALSE)
+  cor <- bip_corr %>% mutate(contig_id = as.character(contig_id)) %>% filter(status == "corrected")
+  m <- match(paste(df$pid, as.character(df$Contig_ID)), paste(cor$pid, cor$contig_id))
+  is_cor <- !is.na(m)
+  # the data must come from the corrected copy
+  now <- toupper(df$sequence)
+  uncorrected <- sum(is_cor & now == toupper(cor$original_sequence[m]) & now != toupper(cor$corrected_sequence[m]))
+  if (uncorrected > 0) stop(uncorrected, " BIP-corrected sequences are uncorrected in the data: batch_path must be the bip_corrected copy")
+  # 0.
+  low <- is_cor & as.numeric(df$rep_count_primary) < 5
+  df$sequence[low] <- cor$original_sequence[m[low]]
+  if ("seq_length" %in% names(df)) df$seq_length[is_cor] <- nchar(df$sequence[is_cor])
+  swap <- function(d, pids, contigs) {
+    k <- paste(pids, contigs)
+    d %>% mutate(assignment = case_when(paste(pid, as.character(Contig_ID)) %in% k ~ "primary",
+                                        pid %in% pids & assignment == "primary" ~ "secondary",
+                                        TRUE ~ assignment))
+  }
+  mains <- function(d) v3_main_info(d %>% filter(assignment == "primary"))
+  # 1.
+  back <- df %>% filter(paste(pid, as.character(Contig_ID)) %in% paste(old24$pid, old24$Contig_ID),
+                        as.numeric(rep_count_primary) >= 5) %>% distinct(pid, .keep_all = TRUE)
+  fam <- character(0)
+  if (nrow(back)) {
+    bs <- v3_clean(back$sequence)
+    ok <- v3_stop_free(bs)
+    fam <- rep("None", nrow(back))
+    if (any(ok)) fam[ok] <- v3_infer_family(bs[ok], back$pid[ok], mains(df))
+    keep <- ok & fam != "None"
+    back <- back[keep, ]
+    fam <- fam[keep]
+  }
+  if (nrow(back)) {
+    mi <- mains(df)
+    replaced <- bind_rows(replaced, data.frame(
+      pid = back$pid, old_contig = mi$main_contig[match(back$pid, mi$pid)], new_contig = as.character(back$Contig_ID),
+      replacement_reason = paste0("step 2.4 undone: the former main sequence is stop-free and its family is inferred as ",
+                                  fam, " (closest named main sequence within 5%)"), stringsAsFactors = FALSE))
+    df <- swap(df, back$pid, as.character(back$Contig_ID))
+    old24 <- old24 %>% filter(!(pid %in% back$pid))
+  }
+  # 2.
+  mi <- mains(df) %>% filter(main_reads >= 5)
+  bad <- mi[!v3_stop_free(mi$main_seq), ]
+  cand <- df %>%
+    filter(pid %in% bad$pid, assignment == "secondary") %>%
+    mutate(cand_contig = as.character(Contig_ID), cand_reads = as.numeric(rep_count_primary),
+           cand_f = v3_none(f_primary), cand_seq = v3_clean(sequence)) %>%
+    filter(cand_reads >= 5, p_primary %in% "Arthropoda", cand_f != "None",
+           !(grepl("chimera", otu_primary) %in% TRUE), !(otu_primary %in% "BOLD:AAA3436")) %>%
+    inner_join(bad %>% dplyr::select(pid, main_contig, main_f), by = "pid") %>%
+    filter(cand_contig != main_contig, main_f == "None" | cand_f == main_f)
+  cand <- cand[v3_stop_free(cand$cand_seq), ]
+  best <- cand %>%
+    mutate(len_off = abs(nchar(cand_seq) - 658), n_N = nchar(gsub("[^N]", "", cand_seq))) %>%
+    group_by(pid) %>% arrange(-cand_reads, len_off, n_N, .by_group = TRUE) %>% slice_head(n = 1) %>% ungroup()
+  if (nrow(best)) {
+    replaced <- bind_rows(replaced, data.frame(
+      pid = best$pid, old_contig = best$main_contig, new_contig = best$cand_contig,
+      replacement_reason = paste0("main sequence has a stop codon in every frame after BIP; replaced by a stop-free ",
+                                  best$cand_f, " secondary (", best$cand_reads, " reads, ", nchar(best$cand_seq), " bp)"),
+      stringsAsFactors = FALSE))
+    df <- swap(df, best$pid, best$cand_contig)
+  }
+  # 3.
+  numt <- setdiff(bad$pid, best$pid)
+  list(df = df, replaced = replaced, possible_numt = numt, old24 = old24,
+       counts = c(corrections = nrow(cor), flagged = nrow(bip_corr), corrected_in_data = sum(is_cor),
+                  corrected_low_reads_reverted = sum(low), step24_undone = sum(grepl("^step 2.4", replaced$replacement_reason)),
+                  main_stop = nrow(bad), main_replaced = nrow(best), possible_numt = length(numt)))
+}
+
+# ---- Full rerun (6 Dec 2026): every option side by side, on the same data ----
+# Categories under each cumulative rule set, so gains and losses can be traced per step. Official category =
+# infer5 + release10 + bip (no cap). The option columns ignore category 20 (a possible-NUMT main), as tranche 1 did.
+v3_option_sets <- list(
+  category_documented  = list(rules = "documented", steps = character(0)),
+  category_A           = list(rules = "v3", steps = character(0)),
+  category_A_infer     = list(rules = "v3", steps = "infer5"),
+  category_A_infer_cap = list(rules = "v3", steps = c("infer5", "cap15")),
+  category_release     = list(rules = "v3", steps = c("infer5", "release10")),
+  category_release_parapred = list(rules = "v3", steps = c("infer5", "release10", "parapred10")),   # R&D: old exclusion
+  category_numt        = list(rules = "v3", steps = c("infer5", "release10", "bip")),
+  # 6 Dec 2026 (Lyndall): the official rules without the release rule, so specimens that pass only because of it
+  # can be found (official PASS, this column not PASS) and moved to ON_HOLD later if the team decides
+  category_no_release  = list(rules = "v3", steps = c("infer5", "bip")))
+v3_option_categories <- function(main_df, real0, weak, main_info) {
+  # main_df: one row per categorised specimen (pid, main_reads); real0: v3_distances(v3_others(...)) of real secondaries
+  fams <- v3_rule_flags(real0, main_info, c("infer5")) %>% dplyr::select(main_f_used, sec_f_used)
+  out <- main_df %>% dplyr::select(pid)
+  for (nm in names(v3_option_sets)) {
+    o <- v3_option_sets[[nm]]
+    summ <- v3_summary(v3_rule_flags(real0, main_info, o$steps, fams = fams), weak)
+    df <- main_df %>% dplyr::select(pid, main_reads) %>% left_join(summ, by = "pid") %>% mutate(main_possible_numt = FALSE)
+    out[[nm]] <- v3_assign(df, rules = o$rules)$category
+  }
+  out
+}
+# Which step first released (documented ON_HOLD -> PASS) or held (documented PASS -> not PASS) a specimen.
+# final_cat: the official category (with category 20).
+v3_step_labels <- c(category_A = "1b: weak extras pass (17) or rule A (19)", category_A_infer = "1c: inferred family name",
+                    category_release = "1d: release rule (other family under 10%)",
+                    category_numt = "tranche 2: possible-NUMT secondary ignored")
+v3_released_held <- function(opt, final_cat) {
+  if (nrow(opt) == 0) return(data.frame(released_by = character(0), held_by = character(0), cap15_would_hold = logical(0)))
+  dec <- function(x) v3_decision(as.numeric(x)) == "YES"
+  doc <- dec(opt$category_documented); fin <- dec(final_cat)
+  steps <- c("category_A", "category_A_infer", "category_release", "category_numt")
+  first_true <- function(m) apply(m, 1, function(r) { i <- which(r); if (length(i)) steps[i[1]] else NA_character_ })
+  pass_m <- sapply(steps, function(s) dec(opt[[s]])); if (is.null(dim(pass_m))) pass_m <- matrix(pass_m, nrow = 1, dimnames = list(NULL, steps))
+  rel <- first_true(pass_m); held <- first_true(!pass_m)
+  released_by <- ifelse(!doc & fin, ifelse(is.na(rel), "other", unname(v3_step_labels[rel])), "")
+  held_by <- ifelse(doc & !fin, ifelse(as.numeric(final_cat) == 20, "tranche 2: main sequence still has a stop codon (category 20)",
+                                       ifelse(is.na(held), "other", unname(v3_step_labels[held]))), "")
+  data.frame(released_by = released_by, held_by = held_by,
+             cap15_would_hold = dec(opt$category_A_infer) & !dec(opt$category_A_infer_cap), stringsAsFactors = FALSE)
+}
+# BOLD upload (agreed 6 Dec 2026): every specimen is QC'd; only PASS specimens that are not internal / BGE plates,
+# controls, EDTA_PLATE or test runs go to BOLD. One place to change the list.
+V3_BOLD_EXCLUDE_PREFIX <- "^(BGEP|BGEG|BGKU|BGPT|BGE|TOL-|BSN|EDTA_PLATE|CONTROL_)"
+V3_TEST_VARIANT <- "^(batch[0-9]+_[0-9]+nL|[0-9]+cycles|[0-9]+nL)$"
+v3_bold_upload <- function(pid, decision, run_variant) {
+  reason <- case_when(grepl("^CONTROL_", pid) ~ "control well",
+                      grepl("^BSN", pid) ~ "internal plate (BSN)",
+                      grepl("^EDTA_PLATE", pid) ~ "EDTA plate",
+                      grepl(V3_BOLD_EXCLUDE_PREFIX, pid) ~ "BGE partner plate (BGE*/TOL-)",
+                      grepl(V3_TEST_VARIANT, run_variant) ~ "test run (comparison only)",
+                      !(decision %in% c("YES", "PASS")) ~ "not PASS",
+                      TRUE ~ "")
+  data.frame(bold_upload = ifelse(reason == "", "yes", "no"), bold_reason = reason, stringsAsFactors = FALSE)
+}
+
+# One row per specimen: its main sequence
+v3_main_info <- function(primaries) {
+  primaries %>% ungroup() %>%
+    transmute(pid, main_contig = as.character(Contig_ID), main_reads = as.numeric(rep_count_primary),
+              main_o = v3_none(o_primary), main_f = v3_none(f_primary), main_seq = v3_clean(sequence)) %>%
+    distinct(pid, .keep_all = TRUE)
+}
+
+# Other sequences of each specimen (secondary rows, one per contig, never the main contig itself)
+v3_others <- function(rows, main_info) {
+  rows %>% ungroup() %>%
+    filter(assignment == "secondary") %>%
+    mutate(Contig_ID = as.character(Contig_ID)) %>%
+    distinct(pid, Contig_ID, .keep_all = TRUE) %>%
+    inner_join(main_info, by = "pid") %>%
+    filter(Contig_ID != main_contig) %>%
+    mutate(reads = as.numeric(rep_count_primary),
+           other_family = v3_other_family(o_primary, f_primary, main_o, main_f),
+           same_family_named = v3_same_family_named(f_primary, main_f))
+}
+
+# Overlap distance of every other sequence (real and weak) to the primary sequence. Pairs that are identical are
+# not aligned (distance 0, full overlap).
+v3_distances <- function(others) {
+  if (nrow(others) == 0)
+    return(others %>% mutate(differences = numeric(0), overlap = numeric(0), pct = numeric(0), comparable = logical(0),
+                             within_2pct = logical(0)))
+  sec <- v3_clean(others$sequence)
+  same <- sec == others$main_seq
+  d <- data.frame(differences = rep(0, nrow(others)), overlap = as.numeric(nchar(sec)), pct = rep(0, nrow(others)),
+                  comparable = nchar(sec) >= 500)
+  if (any(!same)) d[!same, ] <- overlap_distance(others$main_seq[!same], sec[!same])
+  bind_cols(others, d) %>% mutate(within_2pct = !is.na(comparable) & comparable & !is.na(pct) & pct <= 2)
+}
+
+# Per specimen summary of its other sequences
+v3_summary <- function(real, weak) {
+  if (!"pass_far" %in% names(real))   # rule A as coded, if v3_rule_flags() was not run
+    real <- real %>% mutate(pass_far = !within_2pct & same_family_named,
+                            pass_reason = ifelse(pass_far, "same family", ""))
+  if (!"parapred_pair" %in% names(real)) real$parapred_pair <- rep(FALSE, nrow(real))
+  rs <- real %>% group_by(pid) %>%
+    summarise(n_real_secondaries = n(),
+              real_max_reads = max(reads),
+              real_all_within_2pct = all(within_2pct),
+              real_max_pct = if (all(is.na(pct))) NA_real_ else round(max(pct, na.rm = TRUE), 2),
+              real_other_family = any(other_family),        # label only
+              # 1b (category 19): every real secondary is within 2% OR passed by rule A (and the optional steps);
+              # pass_far comes from v3_rule_flags(); without it, rule A as coded (same named family)
+              real_all_within_2pct_or_family = all(within_2pct | pass_far),
+              real_far_same_family = sum(pass_reason == "same family"),         # far secondaries passed by rule A
+              real_far_minor_other = sum(pass_reason == "minor other family"),  # far secondaries passed by release10
+              real_far_numt = sum(pass_reason == "possible NUMT"),          # far secondaries passed by bip (stop codons)
+              real_far_released_parapred = sum(pass_reason == "minor other family" & parapred_pair),  # R&D label (6 Dec 2026)
+              reason_19 = paste(sort(unique(pass_reason[nzchar(pass_reason)])), collapse = " + "),
+              .groups = "drop")
+  ws <- weak %>% group_by(pid) %>%
+    summarise(n_weak_sequences = n(),
+              weak_max_reads = max(reads),
+              weak_all_within_2pct = all(within_2pct),
+              weak_other_family = any(other_family),        # label only
+              .groups = "drop")
+  full_join(rs, ws, by = "pid")
+}
+
+# Category from the primary sequence's reads and the summary (columns from v3_summary, plus main_reads).
+# 1a uses read counts and the 2% overlap distance only. 1b also uses rule A (same named mBRAVE family, category 19).
+# rules: "documented" (tranche 1a) or "v3" (tranche 1b); see the header.
+v3_assign <- function(df, rules = v3_rules()) {
+  doc <- identical(rules, "documented")
+  if (!"main_possible_numt" %in% names(df)) df$main_possible_numt <- FALSE   # set by bip_stop_codon_step (tranche 2)
+  df %>%
+    mutate(n_real_secondaries = coalesce(as.integer(n_real_secondaries), 0L),
+           n_weak_sequences = coalesce(as.integer(n_weak_sequences), 0L),
+           real_all_within_2pct = coalesce(real_all_within_2pct, TRUE),
+           real_all_within_2pct_or_family = coalesce(real_all_within_2pct_or_family, real_all_within_2pct),
+           weak_all_within_2pct = coalesce(weak_all_within_2pct, TRUE),
+           # 1b only: rule A (every far real secondary the same named mBRAVE family) -> 19 for a 50+ read main
+           rule_a = !doc & !real_all_within_2pct & real_all_within_2pct_or_family,
+           category = case_when(
+             main_reads < 5 ~ 14,
+             # tranche 2: main still has a stop codon after BIP and no clean sequence could replace it
+             !doc & main_possible_numt %in% TRUE ~ 20,
+             # no other sequence at all
+             n_real_secondaries == 0 & n_weak_sequences == 0 & main_reads > 200 ~ 1,
+             n_real_secondaries == 0 & n_weak_sequences == 0 & main_reads >= 50 ~ 2,
+             n_real_secondaries == 0 & n_weak_sequences == 0 ~ 3,
+             # only weak other sequences (fewer than 5 reads)
+             n_real_secondaries == 0 & main_reads > 200 & weak_all_within_2pct ~ 4,
+             n_real_secondaries == 0 & main_reads >= 50 & main_reads <= 200 & weak_all_within_2pct ~ 5,
+             n_real_secondaries == 0 & main_reads > 200 ~ 6,
+             n_real_secondaries == 0 & main_reads >= 50 ~ 7,
+             n_real_secondaries == 0 & weak_all_within_2pct ~ if (doc) 11 else 17,
+             n_real_secondaries == 0 ~ if (doc) 12 else 17,   # 17 and 18 merged (2 Dec 2026): both PASS
+             # real secondaries (5 or more reads)
+             main_reads >= 50 & real_all_within_2pct ~ 8,
+             main_reads >= 50 & rule_a ~ 19,
+             main_reads > 200 ~ 9,
+             main_reads >= 50 ~ 10,
+             real_all_within_2pct & !doc ~ 11,
+             TRUE ~ 12)) %>%
+    dplyr::select(-rule_a)
+}
+
+v3_explanation <- c(
+  "1"  = "Only one sequence, more than 200 reads. No other sequence at all, including weak ones",
+  "2"  = "Only one sequence, 50 to 200 reads. No other sequence at all, including weak ones",
+  "3"  = "Only one sequence, 5 to 49 reads. No other sequence at all, including weak ones",
+  "4"  = "Primary sequence more than 200 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary",
+  "5"  = "Primary sequence 50 to 200 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary",
+  "6"  = "Primary sequence more than 200 reads. Other sequences are all weak (under 5 reads); at least one is more than 2% from the primary",
+  "7"  = "Primary sequence 50 to 200 reads. Other sequences are all weak (under 5 reads); at least one is more than 2% from the primary",
+  "8"  = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) are all within 2% of the primary",
+  "9"  = "Primary sequence more than 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary",
+  "10" = "Primary sequence 50 to 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary",
+  "11" = "Primary sequence 5 to 49 reads. Real secondary sequences (5 or more reads), all within 2% of the primary",
+  "12" = "Primary sequence 5 to 49 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary",
+  "13" = "No sequence obtained",
+  "14" = "Arthropod sequence with fewer than 5 reads",
+  "15" = "Only non-arthropod sequences",
+  "16" = "Control mosquito well",
+  "17" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary",
+  "18" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads); at least one is more than 2% from the primary",
+  "19" = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all judged not a second insect: the same mBRAVE family as the primary, or (release10) another family with under 10% of the reads, or (bip) a possible NUMT with a stop codon in every reading frame; see reason_19",
+  "20" = "Primary sequence 5 or more reads with a stop codon in every reading frame after BIP (possible NUMT), and no stop-free named secondary sequence with 5 or more reads to replace it")
+
+# Explanations for the chosen rule set: under "documented", 11 and 12 cover what 17/18 cover under "v3"
+v3_explanation_for <- function(rules = v3_rules()) {
+  e <- v3_explanation
+  if (identical(rules, "documented")) {
+    e["11"] <- "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary"
+    e["12"] <- "Primary sequence 5 to 49 reads. At least one real secondary sequence (5 or more reads), or a weak one more than 2% from the primary"
+    e <- e[setdiff(names(e), c("17", "18", "19", "20"))]
+  } else {   # rule A: 9/10 exclude what went to 19; 17 and 18 merged into 17
+    e["9"]  <- "Primary sequence more than 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary and not passed by rule A (category 19)"
+    e["10"] <- "Primary sequence 50 to 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary and not passed by rule A (category 19)"
+    e["17"] <- "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads)"
+    e <- e[setdiff(names(e), "18")]
+  }
+  e
+}
+
+# Report card wording for the chosen rule set (19 exists only under "v3")
+v3_portal_for <- function(rules = v3_rules()) {
+  p <- v3_portal
+  if (identical(rules, "documented")) p <- p[setdiff(names(p), c("19", "20"))]
+  p
+}
+
+# Report card (portal) wording
+v3_portal <- c(
+  "1"  = "A single sequence present (>200 reads)",
+  "2"  = "A single sequence present (50 - 200 reads)",
+  "3"  = "A single sequence present (5 - 49 reads)",
+  "4"  = "Multiple sequences present with one dominant (>200 reads); other sequences are supported by fewer than 5 reads",
+  "5"  = "Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by fewer than 5 reads",
+  "6"  = "Multiple sequences present with one dominant (>200 reads); other sequences are supported by fewer than 5 reads",
+  "7"  = "Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by fewer than 5 reads",
+  "8"  = "Multiple sequences present but all differ by 2% or less; one sequence is dominant (50 or more reads)",
+  "9"  = "Multiple sequences present, further QC required",
+  "10" = "Multiple sequences present, further QC required",
+  "11" = "Multiple sequences present, further QC required",
+  "12" = "Multiple sequences present, further QC required",
+  "13" = "No sequence obtained",
+  "14" = "Insufficient reads: arthropod sequence supported by fewer than 5 reads",
+  "15" = "Non-arthropod sequence only",
+  "16" = "Control mosquito detected",
+  "17" = "Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads",
+  "18" = "Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads",
+  "19" = "Multiple sequences present with one dominant (50 or more reads); the others are judged not to be a second insect",
+  "20" = "Possible NUMT: the sequence has a stop codon, further QC required")
+
+# Decision as stored in the CSVs (YES is shown as PASS in the report and portal)
+v3_decision <- function(category) {
+  case_when(category %in% c(1:8, 17, 18, 19) ~ "YES",
+            category %in% c(9:12, 20) ~ "ON_HOLD",
+            category %in% 13:15 ~ "FAILED",
+            category == 16 ~ "EXCLUDED",
+            TRUE ~ "no_category")
+}
+
+# Plot colours, named so that a category missing from a batch does not shift the others
+v3_cat_colours <- c("1" = "#ffea78", "2" = "#f7db43", "3" = "#f5d422", "4" = "#FFD700", "5" = "#e8c400",
+                    "6" = "#cfb002", "7" = "#b89b00", "8" = "#826e01", "9" = "#5e5ef7", "10" = "#3535f0",
+                    "11" = "#0000FF", "12" = "#0202a8", "17" = "#b7dfa0", "18" = "#5fae5f",
+                    "19" = "#2e7d32", "20" = "#7b1fa2")
+# ---- end of tranche 1 functions ----
+
+v3_bip_on <- v3_rules() == "v3" && "bip" %in% v3_steps()
+v3_bip_replaced <- data.frame(pid = character(0), old_contig = character(0), new_contig = character(0),
+                              replacement_reason = character(0), stringsAsFactors = FALSE)
+v3_possible_numt_main <- character(0)
+v3_bip_corr <- NULL
+if (v3_bip_on) {
+  v3_bip_dir <- Sys.getenv("BIP_CORRECTIONS_DIR", "")
+  v3_bip_files <- if (nzchar(v3_bip_dir)) list.files(v3_bip_dir, pattern = "^bip_corrections.*\\.csv$", full.names = TRUE) else character(0)
+  if (!length(v3_bip_files)) stop("QC_STEPS includes bip but there is no bip_corrections*.csv in BIP_CORRECTIONS_DIR ('", v3_bip_dir, "')")
+  v3_bip_corr <- bind_rows(lapply(v3_bip_files, read.csv, colClasses = "character")) %>%
+    mutate(contig_id = as.character(contig_id), rep_count = as.numeric(rep_count), n_edits = as.integer(n_edits))
+  v3_bip <- v3_bip_step(qc_tsv_arthropod_primary, v3_bip_corr,
+                        get0("v3_no_tax_old_main", ifnotfound = data.frame(pid = character(0), Contig_ID = character(0))))
+  qc_tsv_arthropod_primary <- v3_bip$df
+  v3_bip_replaced <- v3_bip$replaced
+  v3_possible_numt_main <- v3_bip$possible_numt
+  v3_no_tax_old_main <- v3_bip$old24
+  v3_n <- v3_bip$counts
+  cat(paste0("BIP step (tranche 2). Corrections read: ", v3_n["corrections"], " of ", v3_n["flagged"], " flagged sequences",
+             "\nCorrected sequences in this data: ", v3_n["corrected_in_data"], "; of these with fewer than 5 reads (original kept): ",
+             v3_n["corrected_low_reads_reverted"],
+             "\nStep 2.4 undone (former main stop-free, family inferred): ", v3_n["step24_undone"],
+             "\nMain sequences (5 or more reads) with a stop codon in every frame after BIP: ", v3_n["main_stop"],
+             "\n  replaced by a stop-free named secondary: ", v3_n["main_replaced"],
+             "\n  no replacement, category 20 (possible NUMT): ", v3_n["possible_numt"], "\n"))
+}
+```
 ```{r conflicting_arthropod_contig_assessment,fig.align='center', fig.width=2.5, fig.height=2}
-# Exclude everything that is less than 5 reads
-qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(rep_count_primary >= 5)
+# Sequences with fewer than 5 reads (version 3.0, tranche 1). They used to be deleted here, so categories 1-3
+# ("no secondary sequence") and 4-7 ("secondary sequences with 5 or fewer reads") could not be told apart.
+# Now a main sequence needs 5 or more reads (otherwise category 14, FAILED); other sequences with fewer than 5 reads
+# are kept aside as weak sequences (weak_sequences, written to other_sequences_<batch>.csv) and used for categories
+# 1-7, 17 and 18. A sequence with exactly 5 reads is a real sequence.
+qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% ungroup() %>% mutate(rep_count_primary = as.numeric(rep_count_primary))
+removed_no_main <- setdiff(unique(qc_tsv_arthropod_primary$pid),
+                           qc_tsv_arthropod_primary %>% filter(assignment == "primary") %>% pull(pid))
+removed_low_main <- qc_tsv_arthropod_primary %>% filter(assignment == "primary" & rep_count_primary < 5) %>% pull(pid) %>% unique()
+weak_sequences <- qc_tsv_arthropod_primary %>%
+  filter(assignment == "secondary" & rep_count_primary < 5 & !(pid %in% c(removed_low_main, removed_no_main)))
+qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>%
+  filter(rep_count_primary >= 5 & !(pid %in% c(removed_low_main, removed_no_main)))
+cat(paste0("Main sequence with fewer than 5 reads (category 14): ", length(removed_low_main), " specimens",
+           "\nWeak sequences (fewer than 5 reads) recorded: ", nrow(weak_sequences), " in ",
+           length(unique(weak_sequences$pid)), " specimens\n"))
 pid_counts <- qc_tsv_arthropod_primary %>%
   group_by(pid) %>%
   summarise(no_conflicting_sequences = n())
@@ -1595,7 +2299,7 @@ knitr::kable(non_arth_summary, col.names = c("Primary hit", "Number"), format = 
 # Get only 5 or check if it's been done 
 qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(!(str_detect(otu_primary, "chimera") & rep_count_primary < 5))
 cat(paste("Number of retained samples:", length(unique(qc_tsv_arthropod_primary$pid)),
-          "\nNumber of Arthropod samples assigned by mBRAVE [this inscludes samples with fewer than 5 reads that have now been excluded!]:",
+          "\nNumber of Arthropod samples assigned by mBRAVE [this includes samples with fewer than 5 reads that have now been excluded!]:",
           (qc_AM %>% filter(!(str_detect(pid, "CONTROL"))) %>% filter(assignment == "primary") %>%  filter(p_primary == "Arthropoda") %>% 
              filter(!(str_detect(otu_primary, "chimera"))) %>% nrow()),
           "\nNumber of samples with replaced sequences:", length(unique(qc_tsv_arthropod_primary %>% filter(Contig_ID != 1) %>% pull(pid))),
@@ -1605,91 +2309,603 @@ cat(paste("Number of retained samples:", length(unique(qc_tsv_arthropod_primary$
           ))
 ```
 ```{r categorise_data}
-# Categorise the data
+# Categorise the data (version 3.0, tranche 1; see docs/changes/tranche1_category_fixes.md).
+# Replaces the old categories (family/order names) and the category 8 salvage (Levenshtein distance over the
+# whole length). Categories now use read counts and the 2% overlap distance only.
+# ---- BIOSCAN QC version 3.0, tranche 1: categories (functions) ----
+# Inserted into QCBioscan_rerun.Rmd by apply_tranche1.py, and sourced by test_categories_v3.R.
+# Needs dplyr and Biostrings (both loaded by the QC script).
+#
+# Terms
+#   main sequence      the specimen's sequence (primary row), 5 or more reads
+#   real secondary     another arthropod (or unidentified) sequence in the well with 5 or more reads
+#   weak sequence      another arthropod (or unidentified) sequence with fewer than 5 reads: recorded, not deleted
+#   within 2%          overlap distance to the primary sequence of 2% or less: differences counted only over the part
+#                      both sequences cover, and the overlap must be at least 500 bases and at least 80% of the
+#                      shorter sequence. "More than 2%" includes pairs that overlap too little to compare.
+#   other family       family or order differs (recorded as a label only; NOT used for the categories, because
+#                      mBRAVE names are missing for many sequences and a missing name used to count as no conflict)
+#   same family named  both sequences carry an mBRAVE family name and it is the same (rule A, 1b only)
+# Non-arthropod sequences and chimeric secondaries are removed earlier in the QC and do not count as other
+# sequences.
+#
+# Two rule sets (split agreed 2 Dec 2026), chosen with the environment variable QC_RULES:
+#   documented (tranche 1a, default)  the QC as the README documents it: "conflicting" = more than 2% different
+#                                     (glossary), 5 reads is a real sequence (team decision), categories 1-16 only.
+#                                     A 5-49 read main sequence with other sequences is ON_HOLD: 11 if they are all
+#                                     weak and within 2%, otherwise 12 (Table 1: "any other secondary reads").
+#                                     Control mosquito rows are removed (every plate) before the categories.
+#   v3        (tranche 1b)            design changes on top: categories 17/18 (5-49 read main, only weak extras:
+#                                     PASS); 11 = real secondaries all within 2%; the control mosquito is kept and
+#                                     counts like any other arthropod sequence (27 Nov 2026 review); rule A (2 Dec
+#                                     2026): a 50+ read main whose real secondaries more than 2% away all carry the
+#                                     same mBRAVE family name as the primary (both named) is new category 19 (PASS)
+#                                     instead of 9/10; 8 stays "all within 2%". A 5-49 read main with such
+#                                     secondaries stays 12 (ON_HOLD).
+# Categories 1-10 are the same under both except that 1b moves rule-A specimens from 9/10 to 19; 11/12 differ for 5-49 read mains.
+v3_rules <- function() {
+  r <- Sys.getenv("QC_RULES", "documented")
+  if (!r %in% c("documented", "v3")) stop("QC_RULES must be 'documented' (tranche 1a) or 'v3' (tranche 1b), not '", r, "'")
+  r
+}
+
+suppressPackageStartupMessages({ library(dplyr); library(Biostrings) })
+
+# Overlap distance (overlapdist/overlap_distance.R, tested 8/8)
+.v3_ov_one <- function(a, b, min_overlap_frac, min_overlap_bp) {
+  if (is.na(a) || is.na(b) || !nzchar(a) || !nzchar(b))
+    return(c(NA_real_, NA_real_, NA_real_, NA_real_))
+  aln <- pairwiseAlignment(DNAString(a), DNAString(b), type = "overlap",
+                           substitutionMatrix = nucleotideSubstitutionMatrix(match = 1, mismatch = -1, baseOnly = FALSE),
+                           gapOpening = 0, gapExtension = 2)
+  p <- strsplit(as.character(pattern(aln)), "")[[1]]
+  s <- strsplit(as.character(subject(aln)), "")[[1]]
+  gap <- p == "-" | s == "-"
+  mism <- !gap & p != s & p != "N" & s != "N"
+  ov <- length(p)
+  c(sum(gap) + sum(mism), ov, if (ov > 0) 100 * (sum(gap) + sum(mism)) / ov else NA_real_,
+    as.numeric(ov >= min_overlap_bp && ov >= min_overlap_frac * min(nchar(a), nchar(b))))
+}
+overlap_distance <- function(a, b, min_overlap_frac = 0.8, min_overlap_bp = 500) {
+  stopifnot(length(a) == length(b))
+  if (length(a) == 0)
+    return(data.frame(differences = numeric(0), overlap = numeric(0), pct = numeric(0), comparable = logical(0)))
+  m <- matrix(mapply(.v3_ov_one, a, b, MoreArgs = list(min_overlap_frac = min_overlap_frac, min_overlap_bp = min_overlap_bp),
+                     USE.NAMES = FALSE), ncol = 4, byrow = TRUE)
+  data.frame(differences = m[, 1], overlap = m[, 2], pct = m[, 3], comparable = m[, 4] == 1)
+}
+
+# Sequence clean-up for the alignment: no gaps or spaces, upper case, any other letter (IUPAC codes) -> N
+v3_clean <- function(x) gsub("[^ACGTN]", "N", toupper(gsub("[-.[:space:]]", "", as.character(x))))
+v3_none <- function(x) { x <- as.character(x); x[is.na(x) | x == ""] <- "None"; x }
+v3_other_family <- function(o, f, main_o, main_f) {
+  o <- v3_none(o); f <- v3_none(f); main_o <- v3_none(main_o); main_f <- v3_none(main_f)
+  (f != "None" & main_f != "None" & f != main_f) | (o != "None" & main_o != "None" & o != main_o)
+}
+# Rule A (tranche 1b, agreed 2 Dec 2026; category 19): both sequences carry an mBRAVE family name and it is the same family.
+# A missing name never counts as the same family. Evidence: docs/changes/tranche1_split_plan.md (sequence tests and image checks 1-3).
+v3_same_family_named <- function(f, main_f) {
+  f <- v3_none(f); main_f <- v3_none(main_f)
+  f != "None" & main_f != "None" & f == main_f
+}
+
+# ---- Optional 1b steps (agreed 2 Dec 2026), each switched on by name in QC_STEPS (comma separated), v3 rules only,
+# so every step can be run and measured on its own:
+#   infer15    (tranche 1c) rule A with inferred families and a 15% cap: a family missing on either sequence is taken
+#              from the closest NAMED main sequence in the batch if it is within 5% (checked on named mains: right in
+#              99.9-100% of cases); a same-family far secondary counts as passed only if it is within 15% of the main
+#              (holds NTML_020_G2, two Cecidomyiidae 21% apart seen as two insects).
+#   release10  (tranche 1d) a far secondary of another named family with under 10% of the main's reads does not count
+#              (6 Dec 2026: no parasitoid/predator exception; that list is R&D only, step parapred10 and column
+#              parapred_pair / real_far_released_parapred) (image checks 4-5: 0 of 67 whole specimens
+#              with two insects). Applied to all sample types for now (organism part is not read by the QC).
+#   bip        (tranche 2) the QC runs on the BIP-corrected copy of the batch; a main sequence that still has a stop
+#              codon in every frame is replaced (bip_stop_codon_step) or is category 20 (possible NUMT, ON_HOLD), and a
+#              far secondary with a stop codon in every frame (possible NUMT) does not count (image check 6: 0 of 34).
+# Without steps, rule A is as coded in 1b (same named family, no cap). Evidence: docs/changes/tranche1_split_plan.md and
+# the "QC v3 evidence by category" document.
+v3_steps <- function() {
+  s <- trimws(strsplit(Sys.getenv("QC_STEPS", ""), ",")[[1]])
+  s <- s[nzchar(s)]
+  bad <- setdiff(s, c("infer15", "infer5", "cap15", "release10", "parapred10", "bip"))
+  if (length(bad)) stop("unknown QC_STEPS: ", paste(bad, collapse = ", "), " (allowed: infer5, cap15, infer15, release10, bip)")
+  s
+}
+# Steps split for the full rerun (6 Dec 2026): infer5 = inferred family names (closest named main within 5%),
+# cap15 = the 15% cap on rule A (R&D, not in the official category). infer15 (the 1c test runs) = infer5 + cap15.
+v3_has_infer <- function(steps) any(c("infer5", "infer15") %in% steps)
+v3_has_cap <- function(steps) any(c("cap15", "infer15") %in% steps)
+# Families whose DNA can be inside another insect (parasitoids, parasites, predators). R&D only (6 Dec 2026): labels
+# pairs (parapred_pair) and, with step parapred10, holds them as before. Same lists as the image checks (make_image_check5.py).
+v3_parapred_families <- c(
+  "Braconidae", "Ichneumonidae", "Platygastridae", "Diapriidae", "Scelionidae", "Encyrtidae", "Pteromalidae",
+  "Eulophidae", "Mymaridae", "Ceraphronidae", "Megaspilidae", "Figitidae", "Proctotrupidae", "Dryinidae", "Bethylidae",
+  "Aphelinidae", "Trichogrammatidae", "Eupelmidae", "Torymidae", "Eurytomidae", "Chalcididae", "Ormyridae",
+  "Perilampidae", "Eucharitidae", "Signiphoridae", "Tetracampidae", "Mymarommatidae", "Heloridae", "Evaniidae",
+  "Gasteruptiidae", "Aulacidae", "Chrysididae", "Embolemidae", "Cynipidae", "Ibaliidae", "Chalcidoidea_incertae_sedis",
+  "Tachinidae", "Pipunculidae", "Conopidae", "Bombyliidae", "Acroceridae", "Sarcophagidae", "Cecidomyiidae", "Phoridae",
+  "Ceratopogonidae", "Empididae", "Hybotidae", "Dolichopodidae", "Asilidae", "Scathophagidae", "Coccinellidae",
+  "Anthocoridae", "Nabidae", "Reduviidae", "Carabidae", "Staphylinidae", "Cantharidae", "Formicidae", "Vespidae",
+  "Crabronidae", "Pompilidae", "Chrysopidae", "Hemerobiidae", "Raphidiidae", "Lycosidae", "Linyphiidae", "Araneidae",
+  "Tetragnathidae", "Theridiidae", "Salticidae", "Thomisidae")
+v3_is_parapred <- function(f, main_f, o, main_o)   # R&D label only (6 Dec 2026): either sequence in a listed family/order
+  (f %in% v3_parapred_families) | (main_f %in% v3_parapred_families) | (o %in% v3_parapred_orders) | (main_o %in% v3_parapred_orders)
+v3_parapred_orders <- c("Strepsiptera", "Mesostigmata", "Trombidiformes", "Sarcoptiformes", "Ixodida", "Psocodea",
+                        "Siphonaptera", "Araneae", "Odonata", "Opiliones", "Pseudoscorpiones", "Neuroptera")
+
+# TRUE if the sequence has at least one reading frame (3 frames, both strands) without a stop codon under NCBI
+# genetic code 5 (invertebrate mitochondrial: stops TAA and TAG). Same rule as stopcodon.has_stop_free_orf().
+v3_stop_free <- function(seqs) {
+  code5 <- getGeneticCode("5")
+  vapply(as.character(seqs), function(s) {
+    if (is.na(s) || nchar(s) < 3) return(FALSE)
+    d <- DNAString(s)
+    for (x in list(d, reverseComplement(d))) for (f in 0:2) {
+      n <- length(x) - f
+      n <- n - n %% 3
+      if (n < 3) next
+      aa <- as.character(suppressWarnings(translate(subseq(x, f + 1, f + n), genetic.code = code5,
+                                                    if.fuzzy.codon = "X", no.init.codon = TRUE)))
+      if (!grepl("*", aa, fixed = TRUE)) return(TRUE)
+    }
+    FALSE
+  }, logical(1), USE.NAMES = FALSE)
+}
+
+.v3_kmers <- function(s, k = 15, step = 1) {
+  n <- nchar(s)
+  if (is.na(n) || n < k) return(character(0))
+  st <- seq(1, n - k + 1, by = step)
+  substring(s, st, st + k - 1)
+}
+# Family of the closest named main sequence in the batch, if within max_pct (overlap distance), else "None".
+# seqs: sequences to name; exclude: their specimen (its own main is never used); main_info: v3_main_info().
+v3_infer_family <- function(seqs, exclude, main_info, max_pct = 5, n_cand = 8) {
+  out <- rep("None", length(seqs))
+  if (!length(seqs)) return(out)
+  named <- main_info[main_info$main_f != "None" & nchar(main_info$main_seq) >= 500, ]
+  if (!nrow(named)) return(out)
+  km <- lapply(named$main_seq, .v3_kmers, step = 3)
+  idx_k <- unlist(km)
+  idx_j <- rep(seq_len(nrow(named)), lengths(km))
+  seqs <- gsub("N", "", seqs, fixed = TRUE)   # an N is a base BIP put back but could not name: leave it out here
+  for (i in seq_along(seqs)) {
+    q <- unique(.v3_kmers(seqs[i]))
+    if (!length(q)) next
+    hits <- idx_j[idx_k %in% q]
+    hits <- hits[named$pid[hits] != exclude[i]]
+    if (!length(hits)) next
+    cand <- as.integer(names(sort(table(hits), decreasing = TRUE)))[seq_len(min(n_cand, length(unique(hits))))]
+    best <- Inf
+    for (j in cand) {
+      r <- .v3_ov_one(named$main_seq[j], seqs[i], 0.8, 500)
+      if (!is.na(r[4]) && r[4] == 1 && r[3] < best) { best <- r[3]; fam <- named$main_f[j] }
+    }
+    if (best <= max_pct) out[i] <- fam
+  }
+  out
+}
+
+# Which far real secondaries do not count against the specimen (column pass_far), and why (pass_reason).
+# Within-2% secondaries are not far. steps: v3_steps(). Rule A as coded when infer15 is off.
+v3_rule_flags <- function(real, main_info, steps = v3_steps(), fams = NULL) {
+  # fams: optional data frame (main_f_used, sec_f_used) from an earlier call with inferred names, so the inference
+  # (the slow part) runs once when the option columns are computed
+  if (nrow(real) == 0)
+    return(real %>% mutate(main_f_used = character(0), sec_f_used = character(0), parapred_pair = logical(0), pass_far = logical(0),
+                           pass_reason = character(0)))
+  far <- !real$within_2pct
+  main_f_used <- real$main_f
+  sec_f_used <- v3_none(real$f_primary)
+  if (v3_has_infer(steps) && !is.null(fams)) {
+    main_f_used <- fams$main_f_used; sec_f_used <- fams$sec_f_used
+  } else if (v3_has_infer(steps)) {
+    need_m <- far & main_f_used == "None"
+    if (any(need_m)) {
+      mm <- unique(real$pid[need_m])
+      inf <- setNames(v3_infer_family(main_info$main_seq[match(mm, main_info$pid)], mm, main_info), mm)
+      main_f_used[need_m] <- inf[real$pid[need_m]]
+    }
+    need_s <- far & sec_f_used == "None"
+    if (any(need_s)) sec_f_used[need_s] <- v3_infer_family(v3_clean(real$sequence[need_s]), real$pid[need_s], main_info)
+  }
+  same <- main_f_used != "None" & sec_f_used != "None" & main_f_used == sec_f_used
+  if (v3_has_cap(steps)) same <- same & !is.na(real$comparable) & real$comparable & !is.na(real$pct) & real$pct <= 15
+  release <- rep(FALSE, nrow(real))
+  if ("release10" %in% steps) {
+    o <- v3_none(real$o_primary); f <- v3_none(real$f_primary)
+    # 6 Dec 2026 (Lyndall): the parasitoid/predator list is R&D, not part of the categories. The release rule applies
+    # to every pair of named families; step "parapred10" (R&D option column only) re-applies the old exclusion.
+    release <- !same & f != "None" & real$main_f != "None" & f != real$main_f &
+      !is.na(real$reads / real$main_reads) & real$reads / real$main_reads < 0.10
+    if ("parapred10" %in% steps) release <- release & !v3_is_parapred(f, real$main_f, o, real$main_o)
+  }
+  numt <- rep(FALSE, nrow(real))
+  if ("bip" %in% steps && any(far)) numt[far] <- !v3_stop_free(v3_clean(real$sequence[far]))
+  real %>% mutate(main_f_used = main_f_used, sec_f_used = sec_f_used,
+                  parapred_pair = v3_is_parapred(v3_none(real$f_primary), real$main_f, v3_none(real$o_primary), real$main_o),
+                  pass_far = far & (same | release | numt),
+                  pass_reason = case_when(!far ~ "", same ~ "same family", release ~ "minor other family",
+                                          numt ~ "possible NUMT", TRUE ~ ""))
+}
+
+# Tranche 2 (bip): stop-codon step on all arthropod sequences of the batch (before step 2.5), read from the BIP-corrected
+# copy. df: qc_tsv_arthropod_primary (primary and secondary rows); bip_corr: the bip_corrections*.csv rows (apply_bip.py);
+# old24: v3_no_tax_old_main (pid, Contig_ID) from step 2.4. Returns list(df, replaced, possible_numt, old24, counts).
+#   0. BIP corrections are used only for sequences with 5 or more reads (weaker ones get the original back);
+#   1. step 2.4 undone where the former main sequence is stop-free and its family can be inferred (within 5%);
+#   2. a main sequence (5+ reads) still with a stop codon in every frame is replaced by a stop-free named arthropod
+#      secondary with 5+ reads (not chimera, not the control mosquito, same family if the main is named):
+#      most reads, then length closest to 658 bp, then fewest Ns (changed 3 Dec 2026: was length first);
+#   3. otherwise its specimen goes to possible_numt (category 20).
+v3_bip_step <- function(df, bip_corr, old24 = data.frame(pid = character(0), Contig_ID = character(0))) {
+  df <- df %>% ungroup()
+  replaced <- data.frame(pid = character(0), old_contig = character(0), new_contig = character(0),
+                         replacement_reason = character(0), stringsAsFactors = FALSE)
+  cor <- bip_corr %>% mutate(contig_id = as.character(contig_id)) %>% filter(status == "corrected")
+  m <- match(paste(df$pid, as.character(df$Contig_ID)), paste(cor$pid, cor$contig_id))
+  is_cor <- !is.na(m)
+  # the data must come from the corrected copy
+  now <- toupper(df$sequence)
+  uncorrected <- sum(is_cor & now == toupper(cor$original_sequence[m]) & now != toupper(cor$corrected_sequence[m]))
+  if (uncorrected > 0) stop(uncorrected, " BIP-corrected sequences are uncorrected in the data: batch_path must be the bip_corrected copy")
+  # 0.
+  low <- is_cor & as.numeric(df$rep_count_primary) < 5
+  df$sequence[low] <- cor$original_sequence[m[low]]
+  if ("seq_length" %in% names(df)) df$seq_length[is_cor] <- nchar(df$sequence[is_cor])
+  swap <- function(d, pids, contigs) {
+    k <- paste(pids, contigs)
+    d %>% mutate(assignment = case_when(paste(pid, as.character(Contig_ID)) %in% k ~ "primary",
+                                        pid %in% pids & assignment == "primary" ~ "secondary",
+                                        TRUE ~ assignment))
+  }
+  mains <- function(d) v3_main_info(d %>% filter(assignment == "primary"))
+  # 1.
+  back <- df %>% filter(paste(pid, as.character(Contig_ID)) %in% paste(old24$pid, old24$Contig_ID),
+                        as.numeric(rep_count_primary) >= 5) %>% distinct(pid, .keep_all = TRUE)
+  fam <- character(0)
+  if (nrow(back)) {
+    bs <- v3_clean(back$sequence)
+    ok <- v3_stop_free(bs)
+    fam <- rep("None", nrow(back))
+    if (any(ok)) fam[ok] <- v3_infer_family(bs[ok], back$pid[ok], mains(df))
+    keep <- ok & fam != "None"
+    back <- back[keep, ]
+    fam <- fam[keep]
+  }
+  if (nrow(back)) {
+    mi <- mains(df)
+    replaced <- bind_rows(replaced, data.frame(
+      pid = back$pid, old_contig = mi$main_contig[match(back$pid, mi$pid)], new_contig = as.character(back$Contig_ID),
+      replacement_reason = paste0("step 2.4 undone: the former main sequence is stop-free and its family is inferred as ",
+                                  fam, " (closest named main sequence within 5%)"), stringsAsFactors = FALSE))
+    df <- swap(df, back$pid, as.character(back$Contig_ID))
+    old24 <- old24 %>% filter(!(pid %in% back$pid))
+  }
+  # 2.
+  mi <- mains(df) %>% filter(main_reads >= 5)
+  bad <- mi[!v3_stop_free(mi$main_seq), ]
+  cand <- df %>%
+    filter(pid %in% bad$pid, assignment == "secondary") %>%
+    mutate(cand_contig = as.character(Contig_ID), cand_reads = as.numeric(rep_count_primary),
+           cand_f = v3_none(f_primary), cand_seq = v3_clean(sequence)) %>%
+    filter(cand_reads >= 5, p_primary %in% "Arthropoda", cand_f != "None",
+           !(grepl("chimera", otu_primary) %in% TRUE), !(otu_primary %in% "BOLD:AAA3436")) %>%
+    inner_join(bad %>% dplyr::select(pid, main_contig, main_f), by = "pid") %>%
+    filter(cand_contig != main_contig, main_f == "None" | cand_f == main_f)
+  cand <- cand[v3_stop_free(cand$cand_seq), ]
+  best <- cand %>%
+    mutate(len_off = abs(nchar(cand_seq) - 658), n_N = nchar(gsub("[^N]", "", cand_seq))) %>%
+    group_by(pid) %>% arrange(-cand_reads, len_off, n_N, .by_group = TRUE) %>% slice_head(n = 1) %>% ungroup()
+  if (nrow(best)) {
+    replaced <- bind_rows(replaced, data.frame(
+      pid = best$pid, old_contig = best$main_contig, new_contig = best$cand_contig,
+      replacement_reason = paste0("main sequence has a stop codon in every frame after BIP; replaced by a stop-free ",
+                                  best$cand_f, " secondary (", best$cand_reads, " reads, ", nchar(best$cand_seq), " bp)"),
+      stringsAsFactors = FALSE))
+    df <- swap(df, best$pid, best$cand_contig)
+  }
+  # 3.
+  numt <- setdiff(bad$pid, best$pid)
+  list(df = df, replaced = replaced, possible_numt = numt, old24 = old24,
+       counts = c(corrections = nrow(cor), flagged = nrow(bip_corr), corrected_in_data = sum(is_cor),
+                  corrected_low_reads_reverted = sum(low), step24_undone = sum(grepl("^step 2.4", replaced$replacement_reason)),
+                  main_stop = nrow(bad), main_replaced = nrow(best), possible_numt = length(numt)))
+}
+
+# ---- Full rerun (6 Dec 2026): every option side by side, on the same data ----
+# Categories under each cumulative rule set, so gains and losses can be traced per step. Official category =
+# infer5 + release10 + bip (no cap). The option columns ignore category 20 (a possible-NUMT main), as tranche 1 did.
+v3_option_sets <- list(
+  category_documented  = list(rules = "documented", steps = character(0)),
+  category_A           = list(rules = "v3", steps = character(0)),
+  category_A_infer     = list(rules = "v3", steps = "infer5"),
+  category_A_infer_cap = list(rules = "v3", steps = c("infer5", "cap15")),
+  category_release     = list(rules = "v3", steps = c("infer5", "release10")),
+  category_release_parapred = list(rules = "v3", steps = c("infer5", "release10", "parapred10")),   # R&D: old exclusion
+  category_numt        = list(rules = "v3", steps = c("infer5", "release10", "bip")),
+  # 6 Dec 2026 (Lyndall): the official rules without the release rule, so specimens that pass only because of it
+  # can be found (official PASS, this column not PASS) and moved to ON_HOLD later if the team decides
+  category_no_release  = list(rules = "v3", steps = c("infer5", "bip")))
+v3_option_categories <- function(main_df, real0, weak, main_info) {
+  # main_df: one row per categorised specimen (pid, main_reads); real0: v3_distances(v3_others(...)) of real secondaries
+  fams <- v3_rule_flags(real0, main_info, c("infer5")) %>% dplyr::select(main_f_used, sec_f_used)
+  out <- main_df %>% dplyr::select(pid)
+  for (nm in names(v3_option_sets)) {
+    o <- v3_option_sets[[nm]]
+    summ <- v3_summary(v3_rule_flags(real0, main_info, o$steps, fams = fams), weak)
+    df <- main_df %>% dplyr::select(pid, main_reads) %>% left_join(summ, by = "pid") %>% mutate(main_possible_numt = FALSE)
+    out[[nm]] <- v3_assign(df, rules = o$rules)$category
+  }
+  out
+}
+# Which step first released (documented ON_HOLD -> PASS) or held (documented PASS -> not PASS) a specimen.
+# final_cat: the official category (with category 20).
+v3_step_labels <- c(category_A = "1b: weak extras pass (17) or rule A (19)", category_A_infer = "1c: inferred family name",
+                    category_release = "1d: release rule (other family under 10%)",
+                    category_numt = "tranche 2: possible-NUMT secondary ignored")
+v3_released_held <- function(opt, final_cat) {
+  if (nrow(opt) == 0) return(data.frame(released_by = character(0), held_by = character(0), cap15_would_hold = logical(0)))
+  dec <- function(x) v3_decision(as.numeric(x)) == "YES"
+  doc <- dec(opt$category_documented); fin <- dec(final_cat)
+  steps <- c("category_A", "category_A_infer", "category_release", "category_numt")
+  first_true <- function(m) apply(m, 1, function(r) { i <- which(r); if (length(i)) steps[i[1]] else NA_character_ })
+  pass_m <- sapply(steps, function(s) dec(opt[[s]])); if (is.null(dim(pass_m))) pass_m <- matrix(pass_m, nrow = 1, dimnames = list(NULL, steps))
+  rel <- first_true(pass_m); held <- first_true(!pass_m)
+  released_by <- ifelse(!doc & fin, ifelse(is.na(rel), "other", unname(v3_step_labels[rel])), "")
+  held_by <- ifelse(doc & !fin, ifelse(as.numeric(final_cat) == 20, "tranche 2: main sequence still has a stop codon (category 20)",
+                                       ifelse(is.na(held), "other", unname(v3_step_labels[held]))), "")
+  data.frame(released_by = released_by, held_by = held_by,
+             cap15_would_hold = dec(opt$category_A_infer) & !dec(opt$category_A_infer_cap), stringsAsFactors = FALSE)
+}
+# BOLD upload (agreed 6 Dec 2026): every specimen is QC'd; only PASS specimens that are not internal / BGE plates,
+# controls, EDTA_PLATE or test runs go to BOLD. One place to change the list.
+V3_BOLD_EXCLUDE_PREFIX <- "^(BGEP|BGEG|BGKU|BGPT|BGE|TOL-|BSN|EDTA_PLATE|CONTROL_)"
+V3_TEST_VARIANT <- "^(batch[0-9]+_[0-9]+nL|[0-9]+cycles|[0-9]+nL)$"
+v3_bold_upload <- function(pid, decision, run_variant) {
+  reason <- case_when(grepl("^CONTROL_", pid) ~ "control well",
+                      grepl("^BSN", pid) ~ "internal plate (BSN)",
+                      grepl("^EDTA_PLATE", pid) ~ "EDTA plate",
+                      grepl(V3_BOLD_EXCLUDE_PREFIX, pid) ~ "BGE partner plate (BGE*/TOL-)",
+                      grepl(V3_TEST_VARIANT, run_variant) ~ "test run (comparison only)",
+                      !(decision %in% c("YES", "PASS")) ~ "not PASS",
+                      TRUE ~ "")
+  data.frame(bold_upload = ifelse(reason == "", "yes", "no"), bold_reason = reason, stringsAsFactors = FALSE)
+}
+
+# One row per specimen: its main sequence
+v3_main_info <- function(primaries) {
+  primaries %>% ungroup() %>%
+    transmute(pid, main_contig = as.character(Contig_ID), main_reads = as.numeric(rep_count_primary),
+              main_o = v3_none(o_primary), main_f = v3_none(f_primary), main_seq = v3_clean(sequence)) %>%
+    distinct(pid, .keep_all = TRUE)
+}
+
+# Other sequences of each specimen (secondary rows, one per contig, never the main contig itself)
+v3_others <- function(rows, main_info) {
+  rows %>% ungroup() %>%
+    filter(assignment == "secondary") %>%
+    mutate(Contig_ID = as.character(Contig_ID)) %>%
+    distinct(pid, Contig_ID, .keep_all = TRUE) %>%
+    inner_join(main_info, by = "pid") %>%
+    filter(Contig_ID != main_contig) %>%
+    mutate(reads = as.numeric(rep_count_primary),
+           other_family = v3_other_family(o_primary, f_primary, main_o, main_f),
+           same_family_named = v3_same_family_named(f_primary, main_f))
+}
+
+# Overlap distance of every other sequence (real and weak) to the primary sequence. Pairs that are identical are
+# not aligned (distance 0, full overlap).
+v3_distances <- function(others) {
+  if (nrow(others) == 0)
+    return(others %>% mutate(differences = numeric(0), overlap = numeric(0), pct = numeric(0), comparable = logical(0),
+                             within_2pct = logical(0)))
+  sec <- v3_clean(others$sequence)
+  same <- sec == others$main_seq
+  d <- data.frame(differences = rep(0, nrow(others)), overlap = as.numeric(nchar(sec)), pct = rep(0, nrow(others)),
+                  comparable = nchar(sec) >= 500)
+  if (any(!same)) d[!same, ] <- overlap_distance(others$main_seq[!same], sec[!same])
+  bind_cols(others, d) %>% mutate(within_2pct = !is.na(comparable) & comparable & !is.na(pct) & pct <= 2)
+}
+
+# Per specimen summary of its other sequences
+v3_summary <- function(real, weak) {
+  if (!"pass_far" %in% names(real))   # rule A as coded, if v3_rule_flags() was not run
+    real <- real %>% mutate(pass_far = !within_2pct & same_family_named,
+                            pass_reason = ifelse(pass_far, "same family", ""))
+  if (!"parapred_pair" %in% names(real)) real$parapred_pair <- rep(FALSE, nrow(real))
+  rs <- real %>% group_by(pid) %>%
+    summarise(n_real_secondaries = n(),
+              real_max_reads = max(reads),
+              real_all_within_2pct = all(within_2pct),
+              real_max_pct = if (all(is.na(pct))) NA_real_ else round(max(pct, na.rm = TRUE), 2),
+              real_other_family = any(other_family),        # label only
+              # 1b (category 19): every real secondary is within 2% OR passed by rule A (and the optional steps);
+              # pass_far comes from v3_rule_flags(); without it, rule A as coded (same named family)
+              real_all_within_2pct_or_family = all(within_2pct | pass_far),
+              real_far_same_family = sum(pass_reason == "same family"),         # far secondaries passed by rule A
+              real_far_minor_other = sum(pass_reason == "minor other family"),  # far secondaries passed by release10
+              real_far_numt = sum(pass_reason == "possible NUMT"),          # far secondaries passed by bip (stop codons)
+              real_far_released_parapred = sum(pass_reason == "minor other family" & parapred_pair),  # R&D label (6 Dec 2026)
+              reason_19 = paste(sort(unique(pass_reason[nzchar(pass_reason)])), collapse = " + "),
+              .groups = "drop")
+  ws <- weak %>% group_by(pid) %>%
+    summarise(n_weak_sequences = n(),
+              weak_max_reads = max(reads),
+              weak_all_within_2pct = all(within_2pct),
+              weak_other_family = any(other_family),        # label only
+              .groups = "drop")
+  full_join(rs, ws, by = "pid")
+}
+
+# Category from the primary sequence's reads and the summary (columns from v3_summary, plus main_reads).
+# 1a uses read counts and the 2% overlap distance only. 1b also uses rule A (same named mBRAVE family, category 19).
+# rules: "documented" (tranche 1a) or "v3" (tranche 1b); see the header.
+v3_assign <- function(df, rules = v3_rules()) {
+  doc <- identical(rules, "documented")
+  if (!"main_possible_numt" %in% names(df)) df$main_possible_numt <- FALSE   # set by bip_stop_codon_step (tranche 2)
+  df %>%
+    mutate(n_real_secondaries = coalesce(as.integer(n_real_secondaries), 0L),
+           n_weak_sequences = coalesce(as.integer(n_weak_sequences), 0L),
+           real_all_within_2pct = coalesce(real_all_within_2pct, TRUE),
+           real_all_within_2pct_or_family = coalesce(real_all_within_2pct_or_family, real_all_within_2pct),
+           weak_all_within_2pct = coalesce(weak_all_within_2pct, TRUE),
+           # 1b only: rule A (every far real secondary the same named mBRAVE family) -> 19 for a 50+ read main
+           rule_a = !doc & !real_all_within_2pct & real_all_within_2pct_or_family,
+           category = case_when(
+             main_reads < 5 ~ 14,
+             # tranche 2: main still has a stop codon after BIP and no clean sequence could replace it
+             !doc & main_possible_numt %in% TRUE ~ 20,
+             # no other sequence at all
+             n_real_secondaries == 0 & n_weak_sequences == 0 & main_reads > 200 ~ 1,
+             n_real_secondaries == 0 & n_weak_sequences == 0 & main_reads >= 50 ~ 2,
+             n_real_secondaries == 0 & n_weak_sequences == 0 ~ 3,
+             # only weak other sequences (fewer than 5 reads)
+             n_real_secondaries == 0 & main_reads > 200 & weak_all_within_2pct ~ 4,
+             n_real_secondaries == 0 & main_reads >= 50 & main_reads <= 200 & weak_all_within_2pct ~ 5,
+             n_real_secondaries == 0 & main_reads > 200 ~ 6,
+             n_real_secondaries == 0 & main_reads >= 50 ~ 7,
+             n_real_secondaries == 0 & weak_all_within_2pct ~ if (doc) 11 else 17,
+             n_real_secondaries == 0 ~ if (doc) 12 else 17,   # 17 and 18 merged (2 Dec 2026): both PASS
+             # real secondaries (5 or more reads)
+             main_reads >= 50 & real_all_within_2pct ~ 8,
+             main_reads >= 50 & rule_a ~ 19,
+             main_reads > 200 ~ 9,
+             main_reads >= 50 ~ 10,
+             real_all_within_2pct & !doc ~ 11,
+             TRUE ~ 12)) %>%
+    dplyr::select(-rule_a)
+}
+
+v3_explanation <- c(
+  "1"  = "Only one sequence, more than 200 reads. No other sequence at all, including weak ones",
+  "2"  = "Only one sequence, 50 to 200 reads. No other sequence at all, including weak ones",
+  "3"  = "Only one sequence, 5 to 49 reads. No other sequence at all, including weak ones",
+  "4"  = "Primary sequence more than 200 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary",
+  "5"  = "Primary sequence 50 to 200 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary",
+  "6"  = "Primary sequence more than 200 reads. Other sequences are all weak (under 5 reads); at least one is more than 2% from the primary",
+  "7"  = "Primary sequence 50 to 200 reads. Other sequences are all weak (under 5 reads); at least one is more than 2% from the primary",
+  "8"  = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) are all within 2% of the primary",
+  "9"  = "Primary sequence more than 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary",
+  "10" = "Primary sequence 50 to 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary",
+  "11" = "Primary sequence 5 to 49 reads. Real secondary sequences (5 or more reads), all within 2% of the primary",
+  "12" = "Primary sequence 5 to 49 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary",
+  "13" = "No sequence obtained",
+  "14" = "Arthropod sequence with fewer than 5 reads",
+  "15" = "Only non-arthropod sequences",
+  "16" = "Control mosquito well",
+  "17" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary",
+  "18" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads); at least one is more than 2% from the primary",
+  "19" = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all judged not a second insect: the same mBRAVE family as the primary, or (release10) another family with under 10% of the reads, or (bip) a possible NUMT with a stop codon in every reading frame; see reason_19",
+  "20" = "Primary sequence 5 or more reads with a stop codon in every reading frame after BIP (possible NUMT), and no stop-free named secondary sequence with 5 or more reads to replace it")
+
+# Explanations for the chosen rule set: under "documented", 11 and 12 cover what 17/18 cover under "v3"
+v3_explanation_for <- function(rules = v3_rules()) {
+  e <- v3_explanation
+  if (identical(rules, "documented")) {
+    e["11"] <- "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary"
+    e["12"] <- "Primary sequence 5 to 49 reads. At least one real secondary sequence (5 or more reads), or a weak one more than 2% from the primary"
+    e <- e[setdiff(names(e), c("17", "18", "19", "20"))]
+  } else {   # rule A: 9/10 exclude what went to 19; 17 and 18 merged into 17
+    e["9"]  <- "Primary sequence more than 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary and not passed by rule A (category 19)"
+    e["10"] <- "Primary sequence 50 to 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary and not passed by rule A (category 19)"
+    e["17"] <- "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads)"
+    e <- e[setdiff(names(e), "18")]
+  }
+  e
+}
+
+# Report card wording for the chosen rule set (19 exists only under "v3")
+v3_portal_for <- function(rules = v3_rules()) {
+  p <- v3_portal
+  if (identical(rules, "documented")) p <- p[setdiff(names(p), c("19", "20"))]
+  p
+}
+
+# Report card (portal) wording
+v3_portal <- c(
+  "1"  = "A single sequence present (>200 reads)",
+  "2"  = "A single sequence present (50 - 200 reads)",
+  "3"  = "A single sequence present (5 - 49 reads)",
+  "4"  = "Multiple sequences present with one dominant (>200 reads); other sequences are supported by fewer than 5 reads",
+  "5"  = "Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by fewer than 5 reads",
+  "6"  = "Multiple sequences present with one dominant (>200 reads); other sequences are supported by fewer than 5 reads",
+  "7"  = "Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by fewer than 5 reads",
+  "8"  = "Multiple sequences present but all differ by 2% or less; one sequence is dominant (50 or more reads)",
+  "9"  = "Multiple sequences present, further QC required",
+  "10" = "Multiple sequences present, further QC required",
+  "11" = "Multiple sequences present, further QC required",
+  "12" = "Multiple sequences present, further QC required",
+  "13" = "No sequence obtained",
+  "14" = "Insufficient reads: arthropod sequence supported by fewer than 5 reads",
+  "15" = "Non-arthropod sequence only",
+  "16" = "Control mosquito detected",
+  "17" = "Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads",
+  "18" = "Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads",
+  "19" = "Multiple sequences present with one dominant (50 or more reads); the others are judged not to be a second insect",
+  "20" = "Possible NUMT: the sequence has a stop codon, further QC required")
+
+# Decision as stored in the CSVs (YES is shown as PASS in the report and portal)
+v3_decision <- function(category) {
+  case_when(category %in% c(1:8, 17, 18, 19) ~ "YES",
+            category %in% c(9:12, 20) ~ "ON_HOLD",
+            category %in% 13:15 ~ "FAILED",
+            category == 16 ~ "EXCLUDED",
+            TRUE ~ "no_category")
+}
+
+# Plot colours, named so that a category missing from a batch does not shift the others
+v3_cat_colours <- c("1" = "#ffea78", "2" = "#f7db43", "3" = "#f5d422", "4" = "#FFD700", "5" = "#e8c400",
+                    "6" = "#cfb002", "7" = "#b89b00", "8" = "#826e01", "9" = "#5e5ef7", "10" = "#3535f0",
+                    "11" = "#0000FF", "12" = "#0202a8", "17" = "#b7dfa0", "18" = "#5fae5f",
+                    "19" = "#2e7d32", "20" = "#7b1fa2")
+# ---- end of tranche 1 functions ----
+
+v3_main <- v3_main_info(qc_tsv_arthropod_primary)
+v3_real0 <- v3_distances(v3_others(all_arthropod_sequences, v3_main))   # version 3.0, full rerun: reused below
+v3_real <- v3_rule_flags(v3_real0, v3_main, if (v3_rules() == "v3") v3_steps() else character(0))
+v3_weak <- v3_distances(v3_others(weak_sequences, v3_main))
+v3_sum <- v3_summary(v3_real, v3_weak)
+v3_cols <- setdiff(names(v3_sum), "pid")
+qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% ungroup() %>%
+  dplyr::select(-any_of(c(v3_cols, "category", "category_explanation", "category_decision"))) %>%
+  left_join(v3_sum, by = "pid") %>%
+  mutate(main_reads = as.numeric(rep_count_primary),
+         main_possible_numt = pid %in% get0("v3_possible_numt_main", ifnotfound = character(0))) %>%  # tranche 2
+  v3_assign(rules = v3_rules()) %>%
+  dplyr::select(-main_reads) %>%
+  mutate(category_explanation = unname(v3_explanation_for(v3_rules())[as.character(category)]),
+         category_decision = v3_decision(category)) %>%
+  dplyr::select(-any_of("mosquito_reads")) %>%
+  left_join(get0("mosquito_wells", ifnotfound = data.frame(pid = character(0), mosquito_reads = numeric(0))) %>%
+              dplyr::select(pid, mosquito_reads), by = "pid") %>%
+  mutate(mosquito_reads = coalesce(mosquito_reads, 0))
+cat(paste0("Other sequences in categorised specimens: ", nrow(v3_real), " real secondaries (5 or more reads) and ",
+           nrow(v3_weak), " weak sequences (fewer than 5 reads).",
+           "\nWithin 2% of the primary (overlap distance; 500 bases and 80% of the shorter sequence): ",
+           sum(v3_real$within_2pct), " real and ", sum(v3_weak$within_2pct), " weak sequences.\n"))
+# version 3.0, full rerun: the category under every rule option on the same data, which step released or held each
+# specimen, the main sequence at each stage, the real specimen behind the label, and whether it goes to BOLD
+qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% ungroup()
+v3_opt <- v3_option_categories(v3_main %>% dplyr::select(pid, main_reads), v3_real0, v3_weak, v3_main)
+v3_opt <- v3_opt[match(qc_tsv_arthropod_primary$pid, v3_opt$pid), ]
+v3_rh <- v3_released_held(v3_opt, qc_tsv_arthropod_primary$category)
+v3_sp <- v3_specimen_parts(qc_tsv_arthropod_primary$pid)
+v3_br <- get0("v3_bip_replaced", ifnotfound = data.frame(pid = character(0), old_contig = character(0)))
 qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>%
-  mutate(category = case_when(
-    rep_count_primary > 200 & no_conflicting_sequences == 1 ~ 1,
-    rep_count_primary >= 50 & rep_count_primary <= 200 & no_conflicting_sequences == 1 ~ 2,
-    rep_count_primary >= 5 & rep_count_primary < 50 & no_conflicting_sequences == 1 ~ 3, # NO CONFLICTS AT ALL
-    rep_count_primary > 200 & no_conflicting_sequences > 1 & best_secondary_read_count <= 5 ~ 4,
-    rep_count_primary >= 50 & no_conflicting_sequences > 1 & rep_count_primary <= 200 & best_secondary_read_count <= 5 ~ 5, # NON-CONFLICTING SECONDARY SEQUENCES WITH 5 OR FEWER READS 
-    rep_count_primary > 200 & no_conflicting_sequences > 1 & tax_conflict_read_count <= 5 ~ 6,
-    rep_count_primary >= 50 & no_conflicting_sequences > 1 & rep_count_primary <= 200 & tax_conflict_read_count <= 5 ~ 7, # CONFLICTING SECONDARY SEQUENCES WITH 5 OR FEWER READS
-    rep_count_primary > 200 & best_secondary_read_count > 5 ~ 9,
-    rep_count_primary >= 50 & rep_count_primary <= 200 & best_secondary_read_count > 5 ~ 10,
-    rep_count_primary >= 5 & rep_count_primary <= 49 & tax_conflict_read_count <= 5 ~ 11, # Low read count but no conflicting reads 
-    rep_count_primary >= 5 & rep_count_primary <= 49 & best_secondary_read_count > 1 ~ 12, # Any secondary reads in low read samples
-    rep_count_primary >= 5 & rep_count_primary <= 49 & tax_conflict_read_count > 1 ~ 12, # Any secondary reads in low read samples
-    TRUE ~ 13  # To check if anything goes wrong with filtering 
-  )) %>%
-  mutate(category_explanation = case_when(
-    category == 1 ~ "Only one sequence with more than 200 reads, no secondary sequence detected",
-    category == 2 ~ "Only one sequence with 50 to 200 reads, no secondary sequence detected",
-    category == 3 ~ "Only one sequence with 5 to 49 reads, no secondary sequence detected",
-    category == 4 ~ "Dominant sequence with more than 200 reads, non-conflicting secondary sequences with 5 or fewer reads",
-    category == 5 ~ "Dominant sequence with 50 to 200 reads, non-conflicting secondary sequences with 5 or fewer reads",
-    category == 6 ~ "Dominant sequence with more than 200 reads, conflicting secondary sequences with 5 or fewer reads",
-    category == 7 ~ "Dominant sequence with 50 to 200 reads, conflicting secondary sequences with 5 or fewer reads",
-    category == 9 ~ "Dominant sequence with more than 200 reads, secondary sequences with more than 5 reads",
-    category == 10 ~ "Dominant sequence with 50 to 200 reads, secondary sequences with more than 5 reads",
-    category == 11 ~ "Dominant sequence with 5 to 49 reads, secondary sequences present, any conflicting ones with 5 or fewer reads",
-    category == 12 ~ "Dominant sequence with 5 to 49 reads, conflicting secondary sequences with more than 5 reads",
-    category == 13 ~ "no_category"  # To check if anything goes wrong with filtering 
-  )) %>%
-  mutate(category_decision = case_when(
-    category %in% c(1:7) ~ "YES",
-    category %in% c(9:12) ~ "ON_HOLD",
-    category == 13 ~ "no_category"
-  ))
-
-# Salvage samples
-metadata_rejected <- qc_tsv_arthropod_primary %>% filter(category_decision == "ON_HOLD")
-
-all_arthropod_sequences_rejected <- all_arthropod_sequences %>% filter(pid %in% metadata_rejected$pid)
-
-all_arthropod_sequences_rejected <- merge(all_arthropod_sequences_rejected,
-                                          (metadata_rejected %>% 
-                                             dplyr::select(pid, no_conflicting_sequences, best_secondary_read_count,tax_conflict_read_count, category)),
-                                          by = "pid")
-
-five_support <- all_arthropod_sequences_rejected %>% filter(rep_count_primary >= 5)
-conflicts <- conflicting_arthropods_tax
-conflicts_rejected <- conflicts %>% filter(pid %in% five_support$pid)
-five_support <- five_support %>%
-  mutate(conflicts = if_else(pid %in% conflicts_rejected$pid, "YES", "NO"))
-# Get only samples that are non-conflicting at family or order level
-non_conflicting <- five_support %>% filter(conflicts == "NO")
-result <- non_conflicting %>%
-  group_by(pid) %>%
-  group_modify(~ {
-    selected_row <- .x %>%
-      filter(assignment == "primary") %>%
-      slice_max(rep_count_primary, n = 1, with_ties = FALSE)
-    selected_sequence <- selected_row$sequence
-    other_rows <- .x %>%
-      filter(!(id %in% selected_row$id)) %>%
-      mutate(levenshtein_distance = stringdist(sequence, selected_sequence, method = "lv"))
-    other_rows %>%
-      dplyr::select(id, assignment, levenshtein_distance, seq_length, rep_count_primary, o_primary, f_primary, g_primary, s_primary, partner_plate)
-  })
-result <- result %>% 
-  ungroup() %>%
-  mutate(two_percent_seq_length = seq_length * 0.02) 
-filtered_result <- result %>%
-  group_by(pid) %>%
-  filter(all(two_percent_seq_length > levenshtein_distance)) %>%
-  ungroup()
-saved_samples <- non_conflicting %>% filter(pid %in% filtered_result$pid) %>% filter(assignment == "primary") %>%
-  group_by(pid) %>% arrange(-rep_count_primary) %>% slice_head(n = 1) %>% pull(pid)
-# Change the category
-qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>%
-  mutate(
-    category = if_else(pid %in% saved_samples, 8, category),
-    category_explanation = if_else(pid %in% saved_samples, 
-                                   "Primary sequence retained - secondary sequence non-conflicting", 
-                                   category_explanation),
-    category_decision = if_else(pid %in% saved_samples, "YES", category_decision)
-  )
+  dplyr::select(-any_of(c(names(v3_option_sets), "released_by", "held_by", "cap15_would_hold"))) %>%
+  bind_cols(v3_opt %>% dplyr::select(-pid), v3_rh) %>%
+  mutate(specimen_id = v3_sp$specimen_id, run_variant = v3_sp$run_variant,
+         mbrave_main_contig = v3_mbrave_main$mbrave_main_contig[match(pid, v3_mbrave_main$pid)],
+         t1_main_contig = ifelse(pid %in% v3_br$pid, v3_br$old_contig[match(pid, v3_br$pid)], as.character(Contig_ID)),
+         # R&D label (6 Dec 2026): a far secondary released by the 10% rule is in a parasitoid/predator pair
+         released_parapred = pid %in% v3_real$pid[v3_real$pass_reason %in% "minor other family" & v3_real$parapred_pair %in% TRUE])
+v3_bu <- v3_bold_upload(qc_tsv_arthropod_primary$pid, qc_tsv_arthropod_primary$category_decision,
+                        qc_tsv_arthropod_primary$run_variant)
+qc_tsv_arthropod_primary$bold_upload <- v3_bu$bold_upload
+qc_tsv_arthropod_primary$bold_reason <- v3_bu$bold_reason
+cat(paste0("PASS but not for BOLD (internal or BGE plates, test runs): ", sum(qc_tsv_arthropod_primary$category_decision == "YES" &
+                                              qc_tsv_arthropod_primary$bold_upload == "no"), "\n"))
 
 # Summary!
 # One row per category: count category, description and decision together
@@ -1782,9 +2998,7 @@ qc_tsv_merged_primary_only$category <- factor(qc_tsv_merged_primary_only$categor
 qc_tsv_merged_primary_only %>%
   ggplot(aes(x = Forward.UMI.Label, y = Reverse.UMI.Label)) +
   geom_tile(aes(fill = category), color = "#C1CDCD") +
-  scale_fill_manual(values = c(
-    rev(c("#826e01", "#b89b00", "#cfb002", "#e8c400", "#FFD700", "#f5d422", "#f7db43", "#ffea78")), "#5e5ef7", "#3535f0", "#0000FF", "#0202a8"
-    ),
+  scale_fill_manual(values = v3_cat_colours,
                     name = "Confidence Category") +
   labs(title = "Heatmap of Confidence Categories by UMI Plate Position",
        x = "Forward UMI Label",
@@ -1886,7 +3100,7 @@ names(sequences_filtered) <- qc_tsv_arthropod_primary$pid # What should be the n
 fasta_file_path <- paste(output_path, "filtered_sequences_", batch_no, ".fasta", sep = "")
 writeXStringSet(sequences_filtered, filepath = fasta_file_path, width = 200001)
 # Filtered fastas 
-qc_tsv_arthropod_primaryBOLD <- qc_tsv_arthropod_primary %>% filter(category_decision == "YES")
+qc_tsv_arthropod_primaryBOLD <- qc_tsv_arthropod_primary %>% filter(category_decision == "YES" & bold_upload %in% "yes")  # version 3.0, full rerun
 sequences_filtered_BOLDfiltered <- DNAStringSet(qc_tsv_arthropod_primaryBOLD$sequence)
 names(sequences_filtered_BOLDfiltered) <- qc_tsv_arthropod_primaryBOLD$pid # What should be the name?? 
 # Save the fasta file 
@@ -1896,31 +3110,145 @@ writeXStringSet(sequences_filtered_BOLDfiltered, filepath = fasta_file_path, wid
 # Metadata
 
 # Make qc flat file 
-qc_portal <- qc_tsv_arthropod_primary %>% dplyr::select(pid , category_decision, category)
-qc_portal <- qc_portal %>%
-  mutate(
-    description = case_when(
-      as.numeric(as.character(category)) == 1  ~ "A single sequence present (>200 reads)",
-      as.numeric(as.character(category)) == 2  ~ "A single sequence present (50 - 200 reads)",
-      as.numeric(as.character(category)) == 3  ~ "A single sequence present (5 - 49 reads)",
-      as.numeric(as.character(category)) == 4  ~ "Multiple sequences present with one dominant (>200 reads); other sequences are supported by 5 or fewer reads",
-      as.numeric(as.character(category)) == 5  ~ "Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by 5 or fewer reads",
-      as.numeric(as.character(category)) == 6  ~ "Multiple sequences present with one dominant (>200 reads); other sequences are supported by 5 or fewer reads",
-      as.numeric(as.character(category)) == 7  ~ "Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by 5 or fewer reads",
-      as.numeric(as.character(category)) == 8  ~ "Multiple sequences present but all differ by <2%; one sequence is dominant",
-      between(as.numeric(as.character(category)), 9, 13) ~ "Multiple sequences present, further QC required",
-      TRUE ~ "None"
-    )
-  ) %>% dplyr::select(-category) %>% mutate(category_decision = if_else(category_decision == "YES",
-                                     "PASS",
-                                     category_decision))
+# Report card (portal) file and every specimen with its category and reason (version 3.0, tranche 1)
+v3_get <- function(name) { x <- get0(name, ifnotfound = character(0)); if (is.data.frame(x)) character(0) else unique(as.character(x)) }
+v3_all <- unique(as.character(sample_stats$Label))
+v3_missing <- setdiff(v3_all, qc_tsv_arthropod_primary$pid)
+v3_pc1 <- intersect(v3_get("p_cont_contamination_exclude1"), v3_get("p_cont_contamination_exclude"))
+v3_reasons <- list(  # first matching reason wins
+  list(13, "no reads", v3_get("failed_samples")),
+  list(13, "no sequence in the mBRAVE results", setdiff(v3_all, unique(as.character(qc_AM_og$pid)))),
+  list(16, if (v3_rules() == "v3") "control mosquito is the primary sequence (200 or more reads, or no other arthropod sequence with 5 or more reads)"
+           else "control mosquito well (mosquito 5 or more reads, no other arthropod sequence with 5 or more reads)", v3_get("removed_mosquito")),
+  list(14, "only control mosquito reads (fewer than 5) and no other arthropod sequence", v3_get("mosquito_only_low")),
+  list(15, "only non-arthropod sequences", v3_get("removed_non_arthropod")),
+  list(14, "main sequence was the positive control, with 1 read", v3_pc1),
+  list(15, "main sequence was the positive control, no arthropod secondary", setdiff(v3_get("p_cont_contamination_exclude"), v3_pc1)),
+  list(14, "only a chimeric sequence, fewer than 5 reads", v3_get("chimera_primary_remove")),
+  list(14, "main sequence fewer than 5 reads", v3_get("removed_low_main")),
+  list(NA, "not in the UMI plate file", v3_get("v3_removed_no_umi")),
+  list(NA, "no main sequence left after earlier steps", v3_get("removed_no_main")))
+v3_failed <- data.frame(pid = v3_missing, category = rep(NA_real_, length(v3_missing)),
+                        reason = rep("reason not recorded", length(v3_missing)), stringsAsFactors = FALSE)
+for (r in rev(v3_reasons)) {
+  hit <- v3_failed$pid %in% r[[3]]
+  v3_failed$category[hit] <- r[[1]]
+  v3_failed$reason[hit] <- r[[2]]
+}
+v3_failed <- v3_failed %>%
+  mutate(category_decision = ifelse(is.na(category), "FAILED", v3_decision(category)),
+         description = ifelse(is.na(category), "Sequencing failed", unname(v3_portal_for(v3_rules())[as.character(category)])))
+v3_categories <- bind_rows(
+  qc_tsv_arthropod_primary %>% ungroup() %>%
+    transmute(pid, category = as.numeric(category), category_decision,
+              description = unname(v3_portal_for(v3_rules())[as.character(category)]), reason = category_explanation),
+  v3_failed %>% dplyr::select(pid, category, category_decision, description, reason)) %>%
+  mutate(category_decision = dplyr::recode(category_decision, "YES" = "PASS")) %>%
+  left_join(get0("mosquito_wells", ifnotfound = data.frame(pid = character(0), mosquito_reads = numeric(0))) %>%
+              dplyr::select(pid, mosquito_reads), by = "pid") %>%
+  mutate(mosquito_reads = coalesce(mosquito_reads, 0))
+cat(paste0("Specimens with control mosquito reads: ", sum(v3_categories$mosquito_reads > 0), " (by decision: ",
+           paste(names(table(v3_categories$category_decision[v3_categories$mosquito_reads > 0])),
+                 table(v3_categories$category_decision[v3_categories$mosquito_reads > 0]), collapse = ", "), ")\n"))
+# version 3.0, full rerun: specimen_id / run_variant for every specimen, the option columns, and BOLD upload
+v3_sp_all <- v3_specimen_parts(v3_categories$pid)
+v3_categories <- v3_categories %>%
+  mutate(specimen_id = v3_sp_all$specimen_id, run_variant = v3_sp_all$run_variant) %>%
+  left_join(qc_tsv_arthropod_primary %>% ungroup() %>%
+              dplyr::select(pid, any_of(c(names(v3_option_sets), "released_by", "held_by", "cap15_would_hold",
+                                          "mbrave_main_contig", "t1_main_contig", "released_parapred",
+                                          "reason_19", "real_far_same_family", "real_far_minor_other", "real_far_numt",
+                                          "real_far_released_parapred"))) %>%
+              distinct(pid, .keep_all = TRUE), by = "pid")
+v3_bu_all <- v3_bold_upload(v3_categories$pid, v3_categories$category_decision, v3_categories$run_variant)
+v3_categories$bold_upload <- v3_bu_all$bold_upload
+v3_categories$bold_reason <- v3_bu_all$bold_reason
+write.csv(v3_categories, file = paste0(output_path, "qc_categories_", batch_no, ".csv"), row.names = FALSE)
+cat("Specimens without a category 1-12 or 17-20:\n")
+v3_fail_tab <- v3_failed %>% count(category, category_decision, reason)
+for (i in seq_len(nrow(v3_fail_tab))) {
+  cat(paste0("  ", ifelse(is.na(v3_fail_tab$category[i]), "none", v3_fail_tab$category[i]), "  ",
+             v3_fail_tab$category_decision[i], "  ", v3_fail_tab$n[i], "  ", v3_fail_tab$reason[i], "\n"))
+}
 
-failed <- sample_stats %>% filter(!(Label %in% qc_portal$pid)) %>% dplyr::select(Label)
-failed$category_decision = "FAILED"
-failed$description = "Sequencing failed"
-colnames(failed) <- c("pid", "category_decision", "description")
-qc_portal <- rbind(qc_portal, failed)
+# Every other sequence of every categorised specimen: real (5 or more reads) and weak (fewer than 5 reads)
+v3_old_main <- get0("v3_no_tax_old_main", ifnotfound = data.frame(pid = character(0), Contig_ID = character(0)))
+v3_other_out <- bind_rows(v3_real %>% mutate(class = "real"), v3_weak %>% mutate(class = "weak")) %>%
+  mutate(note = case_when(paste(pid, Contig_ID) %in% paste(v3_old_main$pid, v3_old_main$Contig_ID) ~
+                            "former main sequence (no taxonomy), replaced in step 2.4",
+                          paste(pid, Contig_ID) %in% paste(get0("v3_bip_replaced", ifnotfound = data.frame(pid = character(0), old_contig = character(0)))$pid,
+                                                           get0("v3_bip_replaced", ifnotfound = data.frame(pid = character(0), old_contig = character(0)))$old_contig) ~
+                            "former main sequence, replaced in the BIP step (tranche 2)",
+                          otu_primary == "BOLD:AAA3436" ~ "control mosquito",
+                          TRUE ~ "")) %>%
+  dplyr::select(pid, Contig_ID, class, reads, main_reads, p_primary, o_primary, f_primary, g_primary, s_primary,
+                otu_primary, other_family, same_family_named, any_of(c("pct", "overlap", "comparable", "within_2pct",
+                                "main_f_used", "sec_f_used", "parapred_pair", "pass_far", "pass_reason")), note) %>%
+  dplyr::rename(any_of(c(distance_pct = "pct", overlap_bp = "overlap"))) %>%
+  arrange(pid, -reads)
+write.csv(v3_other_out, file = paste0(output_path, "other_sequences_", batch_no, ".csv"), row.names = FALSE)
 
+# Which version of the QC made these outputs (set QC_VERSION in the job script, e.g. git describe)
+writeLines(c(paste("qc_version:", Sys.getenv("QC_VERSION", "unknown")),
+             paste("qc_rules:", v3_rules(), if (v3_rules() == "documented") "(tranche 1a: as documented)" else "(tranche 1b: design changes)"),
+             paste("qc_steps:", if (v3_rules() == "v3" && length(v3_steps())) paste(v3_steps(), collapse = ",") else "none"),
+             paste("bip:", if (isTRUE(get0("v3_bip_on", ifnotfound = FALSE))) paste("corrections from", Sys.getenv("BIP_CORRECTIONS_DIR"), "| input", batch_path) else "off"),  # version 3.0, tranche 2
+             paste("batch:", batch_no),
+             paste("rendered:", format(Sys.time(), "%Y-%m-%d %H:%M:%S"))),
+           paste0(output_path, "qc_version.txt"))
+
+# Version 3.0, tranche 2: BIP outcome of each main sequence and the list for BOLD (only when QC_STEPS includes bip)
+if (isTRUE(get0("v3_bip_on", ifnotfound = FALSE))) {
+  v3_bc <- v3_bip_corr %>%
+    mutate(used_in_qc = case_when(status != "corrected" ~ "no",
+                                  rep_count < 5 ~ "no: fewer than 5 reads, original sequence kept",
+                                  TRUE ~ "yes"))
+  write.csv(v3_bc, file = paste0(output_path, "bip_corrections_", batch_no, ".csv"), row.names = FALSE)
+  v3_bm <- match(paste(qc_tsv_arthropod_primary$pid, as.character(qc_tsv_arthropod_primary$Contig_ID)),
+                 paste(v3_bc$pid, v3_bc$contig_id))
+  # step 2.4 replacements that stand (old main had no taxonomy and was not put back) also change the barcode
+  # relative to mBRAVE's main sequence and to the original QC: list them too (3 Dec 2026)
+  v3_old24 <- get0("v3_no_tax_old_main", ifnotfound = data.frame(pid = character(0), Contig_ID = character(0))) %>%
+    filter(!(pid %in% v3_bip_replaced$pid), pid %in% qc_tsv_arthropod_primary$pid)
+  v3_bip_replaced <- bind_rows(v3_bip_replaced, data.frame(
+    pid = v3_old24$pid, old_contig = as.character(v3_old24$Contig_ID),
+    new_contig = as.character(qc_tsv_arthropod_primary$Contig_ID[match(v3_old24$pid, qc_tsv_arthropod_primary$pid)]),
+    replacement_reason = rep("step 2.4 (tranche 1): main sequence with no taxonomy replaced by the most similar named secondary (5+ reads)", nrow(v3_old24)),
+    stringsAsFactors = FALSE))
+  v3_rm <- match(qc_tsv_arthropod_primary$pid, v3_bip_replaced$pid)
+  qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% ungroup() %>%
+    mutate(bip_outcome = ifelse(is.na(v3_bm), "no stop codon", v3_bc$status[v3_bm]),
+           bip_fixes = ifelse(bip_outcome == "corrected", v3_bc$n_edits[v3_bm], NA_integer_),
+           bip_edits = ifelse(bip_outcome == "corrected", v3_bc$edits[v3_bm], ""),
+           bip_review = ifelse(!is.na(bip_fixes) & bip_fixes >= 2, "2-3 fixes: check before BOLD", ""),
+           bip_old_main_contig = ifelse(is.na(v3_rm), "", v3_bip_replaced$old_contig[v3_rm]),
+           replacement_reason = ifelse(is.na(v3_rm), "", v3_bip_replaced$replacement_reason[v3_rm]))
+  qc_tsv_arthropod_primaryBOLD <- qc_tsv_arthropod_primary %>% filter(category_decision == "YES" & bold_upload %in% "yes")  # version 3.0, full rerun
+  # PASS specimens whose barcode differs from mBRAVE's main sequence: corrected by BIP and/or another main sequence
+  v3_old_seq <- all_arthropod_sequences %>% ungroup() %>% transmute(k = paste(pid, as.character(Contig_ID)), sequence)
+  v3_bold <- qc_tsv_arthropod_primaryBOLD %>%
+    filter(bip_outcome == "corrected" | replacement_reason != "") %>%
+    mutate(change = case_when(bip_outcome == "corrected" & replacement_reason != "" ~ "main sequence replaced; new main corrected by BIP",
+                              bip_outcome == "corrected" ~ "corrected by BIP",
+                              TRUE ~ "main sequence replaced"),
+           old_contig = ifelse(replacement_reason != "", bip_old_main_contig, as.character(Contig_ID)),
+           old_sequence = ifelse(replacement_reason != "",
+                                 v3_old_seq$sequence[match(paste(pid, bip_old_main_contig), v3_old_seq$k)],
+                                 v3_bc$original_sequence[match(paste(pid, as.character(Contig_ID)), paste(v3_bc$pid, v3_bc$contig_id))]),
+           FACE = startsWith(pid, "FACE")) %>%
+    transmute(pid, category, change, old_contig, new_contig = as.character(Contig_ID), bip_fixes, bip_edits, bip_review,
+              replacement_reason, FACE, old_sequence, new_sequence = sequence)
+  write.csv(v3_bold, file = paste0(output_path, "bold_changes_", batch_no, ".csv"), row.names = FALSE)
+  cat(paste0("BIP outcome of the main sequences (all categorised specimens):\n"))
+  print(table(qc_tsv_arthropod_primary$bip_outcome, qc_tsv_arthropod_primary$category_decision))
+  cat(paste0("Main sequences replaced in the BIP step: ", sum(qc_tsv_arthropod_primary$replacement_reason != ""),
+             "\nPASS specimens with a changed barcode (bold_changes_", batch_no, ".csv): ", nrow(v3_bold),
+             " (corrected ", sum(v3_bold$change != "main sequence replaced"), ", 2-3 fixes to review ",
+             sum(v3_bold$bip_review != ""), ", FACE ", sum(v3_bold$FACE), ")\n"))
+}
+
+# Portal file: same columns as before (pid, category_decision, description)
+qc_portal <- v3_categories %>% dplyr::select(pid, category_decision, description)
 csv_file_path <- paste(output_path, "qc_portal_", batch_no, ".csv", sep = "")
 write.csv(qc_portal, file = csv_file_path, row.names = FALSE)
 
@@ -1938,15 +3266,12 @@ qc_tsv_arthropod_primaryBOLD_save <- qc_tsv_arthropod_primaryBOLD %>% dplyr::sel
 csv_file_path <- paste(output_path, "BOLDfiltered_metadata_", batch_no, ".csv", sep = "") 
 write.csv(qc_tsv_arthropod_primaryBOLD_save, file = csv_file_path, row.names = FALSE)
 
-cat(paste("Final fasta file succesfully saved:", fasta_file_path,
-          "\nFinal metadata file succesfully saved:", csv_file_path))
+cat(paste("Final fasta file successfully saved:", fasta_file_path,
+          "\nFinal metadata file successfully saved:", csv_file_path))
 
 ```
 <b>The plates with low number of reads and retained samples should be examined!</b>
 
-```{r}
-```
-### Samples to examine manually
 ```{r collecting_samples_to_Examine_manually}
 # # Everything else is now saved in seperate data frames
 # if (length(non_bos_contaminated_n_cont) > 0) { 
@@ -1999,13 +3324,13 @@ for (umi in unique_umi_plates) {
           strip.placement = "outside")
 
   # Store the plot in the list with the group name as the key
-  plot_list_countsUMI[[umi]] <- plot
+  plot_list_countsUMI[[as.character(umi)]] <- plot   # version 3.0, full rerun: by name (was a list position)
 }
-names(plot_list_countsUMI) <- unique_umi_plates
 for (plot in plot_list_countsUMI) {
   print(plot)
 }
 ```
+### Plate heatmaps - categories
 ```{r plate_categories, fig.width=12, fig.height=2.3}
 qc_tsv_arthropod_primary$category <- as.factor(qc_tsv_arthropod_primary$category)
 
@@ -2018,16 +3343,9 @@ heatmapPlate_cat <- function(plateIDs, statsDF, empty_list){
       geom_tile(aes(fill = factor(category)), color = "#C1CDCD") +
       # geom_tile(data = (group_data %>% filter(sample_type == "control")),
       #           aes(fill = Count), color = "#54FF9F", linewidth = 0.5) +
-      scale_fill_manual(values = c(
-    rev(c("#826e01", "#b89b00", "#cfb002", "#e8c400", "#FFD700", "#f5d422", "#f7db43", "#ffea78")), "#5e5ef7", "#3535f0", "#0000FF", "#0202a8"
-    ),
+      scale_fill_manual(values = v3_cat_colours,
                     name = "Confidence Category",
-    breaks = c(
-      "1", "2", "3",
-      "4", "5", "6",
-      "7", "8", "9",
-      "10", "11", "12"
-    )) +
+    breaks = names(v3_cat_colours)) +
       labs(title = paste("Plate:", plate),
            x = "Plate Column",
            y = "Plate Row",
@@ -2039,7 +3357,7 @@ heatmapPlate_cat <- function(plateIDs, statsDF, empty_list){
             axis.title = element_text(size = 7),
             axis.text = element_text(size = 6)) + theme_minimal()
     if (i != length(plateIDs)) {
-      plot <- plot + guides(fill = "none")
+      plot <- plot  # version 3.0, full rerun: keep the colour key on every plate (same fixed scale on all plates)
     }
     empty_list[[plate]] <- plot
   }
@@ -2215,4 +3533,231 @@ heatmapPlate_cat(unique_plates, qc_tsv_arthropod_primary, plot_list_counts)
 # cat_plots   <- make_heatmaps_cat(unique_plates, qc_tsv_arthropod_primary)
 # 
 # plot_plate_pairs(unique_plates, count_plots, cat_plots)
+```
+
+```{r v3_summary_top, results='asis', error=TRUE}
+# version 3.0, full rerun: batch summary, written here and moved to the top of the report by the script at the end.
+# Shows the QC as it is (one category per specimen); the rule-option columns are in the CSVs for the concordance only.
+v3_h <- function(df) knitr::kable(df, format = "html", row.names = FALSE, escape = FALSE) %>% kableExtra::kable_styling(full_width = FALSE, position = "left")
+v3_pct <- function(n, d) if (d > 0) round(100 * n / d, 1) else NA
+v3_dec <- v3_categories %>% dplyr::count(category_decision) %>% dplyr::arrange(match(category_decision, c("PASS", "ON_HOLD", "FAILED", "EXCLUDED")))
+v3_tot <- sum(v3_dec$n)
+v3_dec$percent <- vapply(v3_dec$n, v3_pct, numeric(1), d = v3_tot)
+v3_bold_n <- sum(v3_categories$bold_upload == "yes", na.rm = TRUE)
+v3_not_bold <- v3_categories %>% dplyr::filter(category_decision == "PASS", bold_upload == "no") %>% dplyr::count(bold_reason)
+v3_cats <- v3_categories %>% dplyr::count(category, category_decision, description) %>%
+  dplyr::arrange(match(category_decision, c("PASS", "ON_HOLD", "FAILED", "EXCLUDED")), category)   # grouped by decision; numbers unchanged
+
+# ---- batch health against the normal ranges (handover section 3: batches 60-64, Revio, 4 splits) ----
+v3_get_n <- function(x) if (is.null(x)) NA else x
+v3_samp <- sample_stats$Count; v3_neg <- n_cont_stats$Count; v3_pos <- p_cont_stats$Count
+v3_pass_n <- sum(v3_categories$category_decision == "PASS")
+v3_low_pass <- sum(v3_categories$category_decision == "PASS" & v3_categories$category %in% c(3, 17))
+v3_bold_ok <- nrow(qc_tsv_arthropod_primaryBOLD) == v3_bold_n && !anyDuplicated(qc_tsv_arthropod_primaryBOLD$pid) &&
+  !any(grepl("^CONTROL", qc_tsv_arthropod_primaryBOLD$pid))
+# ---- UMI (tag) plates (7 Dec 2026, after batch23): a UMI plate that fails across different partners' sample plates
+# points to the library / pooling for that UMI plate, not to the specimens. Low = PASS under 50% of its specimen wells,
+# or median reads per well under a quarter of the batch median.
+# Internal plates (BSN) and test runs (run_variant such as 45cycles, 50nL) are left out (8 Dec 2026): they can be low
+# on purpose, so they would make the UMI plate look failed.
+v3_umi <- tryCatch({
+  v3_umi_in <- sample_stats %>%
+    dplyr::filter(!grepl("^BSN", Label), !grepl(V3_TEST_VARIANT, v3_specimen_parts(Label)$run_variant))
+  u <- v3_umi_in %>% dplyr::select(Label, Count, UMI.Plate.ID, Sample.Plate.ID) %>%
+    dplyr::left_join(v3_categories %>% dplyr::select(pid, category_decision), by = c("Label" = "pid")) %>%
+    dplyr::group_by(UMI.Plate.ID) %>%
+    dplyr::summarise(specimen_wells = dplyr::n(), reads = sum(Count, na.rm = TRUE), median_reads = stats::median(Count, na.rm = TRUE),
+                     wells_under_5_reads = sum(Count < 5, na.rm = TRUE),
+                     pass_pct = round(100 * mean(category_decision %in% "PASS"), 1),
+                     sample_plates = paste(sort(unique(as.character(Sample.Plate.ID))), collapse = ", "), .groups = "drop") %>%
+    dplyr::arrange(suppressWarnings(as.numeric(as.character(UMI.Plate.ID))), as.character(UMI.Plate.ID))
+  u$low <- u$pass_pct < 50 | u$median_reads < 0.25 * stats::median(v3_umi_in$Count, na.rm = TRUE)
+  u
+}, error = function(e) NULL)
+v3_umi_low <- if (is.null(v3_umi)) NULL else v3_umi[v3_umi$low %in% TRUE, ]
+v3_health <- data.frame(
+  measure = c("Total reads in mBRAVE (all wells)", "Median reads per specimen well", "Positive controls: median reads",
+              "Positive controls under 30 reads", "Negative controls with 0 reads", "Negative controls: 95th percentile reads",
+              "PASS / ON_HOLD / FAILED (% of specimens)", "PASS with only 5-49 reads (% of PASS)", "Wolbachia rows",
+              "UMI plates with under 50% PASS or very low reads",
+              "BOLD FASTA = PASS list for BOLD (no controls or duplicates)"),
+  this_batch = c(format(sum(c(v3_samp, v3_neg, v3_pos)), big.mark = ","), median(v3_samp), median(v3_pos), sum(v3_pos < 30),
+                 paste0(v3_pct(sum(v3_neg == 0), length(v3_neg)), "%"), round(quantile(v3_neg, 0.95), 1),
+                 paste(vapply(c("PASS", "ON_HOLD", "FAILED"), function(d) v3_pct(sum(v3_categories$category_decision == d), v3_tot), numeric(1)), collapse = " / "),
+                 paste0(v3_pct(v3_low_pass, v3_pass_n), "%"), nrow(get0("qc_tsv_wolb", ifnotfound = data.frame())),
+                 if (is.null(v3_umi)) "not available" else paste0(nrow(v3_umi_low), " of ", nrow(v3_umi),
+                   if (nrow(v3_umi_low)) paste0(" (", paste(v3_umi_low$UMI.Plate.ID, collapse = ", "), ")") else ""),
+                 if (v3_bold_ok) "yes" else "NO"),
+  normal = c("4.4-5.3 M", "540-625", "215-250", "0", "55-75%", "under 10", "88-91 / 5-8 / 2-3", "under 3%", "350-670", "0", "yes"),
+  stringsAsFactors = FALSE)
+v3_out <- c(sum(c(v3_samp, v3_neg, v3_pos)) < 4.4e6 | sum(c(v3_samp, v3_neg, v3_pos)) > 5.3e6,
+            median(v3_samp) < 540 | median(v3_samp) > 625, median(v3_pos) < 215, sum(v3_pos < 30) > 0,
+            { z <- v3_pct(sum(v3_neg == 0), length(v3_neg)); z < 55 | z > 75 }, quantile(v3_neg, 0.95) >= 10,
+            v3_pct(v3_pass_n, v3_tot) < 88, v3_pct(v3_low_pass, v3_pass_n) > 3,
+            { w <- nrow(get0("qc_tsv_wolb", ifnotfound = data.frame())); w < 350 | w > 670 },
+            !is.null(v3_umi_low) && nrow(v3_umi_low) > 0, !v3_bold_ok)
+v3_health$check <- ifelse(v3_out, "<b>outside normal range</b>", "ok")
+v3_health$check[length(v3_out)] <- if (v3_bold_ok) "ok" else "<b>MISMATCH</b>"
+
+# ---- image flags (flag_for_images.py) and viewers (generate_plates.py); images load from the image server ----
+v3_tools <- Sys.getenv("V3_TOOLS", "")
+v3_flag_csv <- file.path(output_path, paste0(batch_no, "_image_flags.csv"))
+v3_flag_txt <- file.path(output_path, paste0(batch_no, "_image_flags.txt"))
+v3_view1 <- paste0(batch_no, "_image_flags_gallery.html"); v3_view2 <- paste0(batch_no, "_image_flags_on_plates.html")
+v3_flag_log <- character(0)
+if (nzchar(v3_tools)) {
+  v3_flag_log <- tryCatch(system2("python3", c(shQuote(file.path(v3_tools, "flag_for_images.py")), shQuote(batch_no),
+                                   "--mbrave", shQuote(batch_path), "--qc", shQuote(output_path), "--out", shQuote(output_path)),
+                                  stdout = TRUE, stderr = TRUE), error = function(e) conditionMessage(e))
+  if (file.exists(v3_flag_txt) && file.size(v3_flag_txt) > 0) {
+    v3_ctrl <- list.files(batch_path, pattern = "_stats\\.txt$", full.names = TRUE)
+    for (v in list(c(v3_view1), c(v3_view2, "--highlight")))
+      tryCatch(system2("python3", c(shQuote(file.path(v3_tools, "generate_plates.py")), "--input", shQuote(v3_flag_txt),
+                                    "--output", shQuote(file.path(output_path, v[1])), v[-1], "--controls", shQuote(v3_ctrl)),
+                       stdout = TRUE, stderr = TRUE), error = function(e) NULL)
+  }
+}
+v3_rules_info <- data.frame(
+  rule = c("R1", "R2", "R3", "R4", "R5", "R6", "R7"),
+  why = c("A row or column of one plate where most specimen wells have under 5 reads, while the same tags work elsewhere: sequencing was fine",
+          "A plate with 15 or more specimen wells under 5 reads",
+          "A negative control with 50 or more reads (if one insect makes up 90%+ of 100+ reads: possible specimen in the blank)",
+          "A positive control with under 30 reads, or an insect as its top hit (the plate's H12 is flagged too)",
+          "A PASS well whose main sequence is a likely contaminant BIN (top hit in 3+ negatives, or spread across a poor plate)",
+          "A plate with under 70% confident specimens (whole plate listed)",
+          "Anopheles (control mosquito) outside CAMP plates"),
+  look_for = c("Empty wells, or specimens present but not transferred",
+               "Whether the low wells hold specimens at all (empty wells or a failed transfer)",
+               "An insect in the blank well means a manifest error; an empty well means contamination or carry-over",
+               "An insect in the G12/H12 corner (carry-over into the controls)",
+               "An empty well or a tiny insect passing as the contaminant: these must not go to BOLD",
+               "The whole plate: empty wells, mixed or damaged specimens",
+               "A mosquito in the well"),
+  stringsAsFactors = FALSE)
+
+# ---- verdict, red flags and what to hold back (same structure as the manual batch reviews) ----
+v3_redflags <- character(0)
+v3_hm <- v3_health$check != "ok"
+if (any(v3_hm, na.rm = TRUE)) v3_redflags <- c(v3_redflags, paste0("<b>Outside the normal range:</b> ",
+  paste0(v3_health$measure[which(v3_hm)], " ", v3_health$this_batch[which(v3_hm)], " (normal ", v3_health$normal[which(v3_hm)], ")", collapse = "; "), "."))
+if (!is.null(v3_umi_low) && nrow(v3_umi_low)) v3_redflags <- c(v3_redflags, paste0(
+  "<b>UMI plates that failed across their sample plates:</b> ",
+  paste0("UMI plate ", v3_umi_low$UMI.Plate.ID, " (", v3_umi_low$pass_pct, "% PASS, median ", v3_umi_low$median_reads,
+         " reads per well; sample plates ", v3_umi_low$sample_plates, ")", collapse = "; "),
+  ". When different partners' plates fail on the same UMI plate, the cause is the library or pooling for that UMI plate, ",
+  "not the specimens. Action: check the run (UMI plate read totals, lab sheet, any resequencing) before checking images; ",
+  "image flags on these plates (R2, R6) are mostly a result of this."))
+v3_umi_of <- if (is.null(v3_umi)) character(0) else
+  tapply(as.character(sample_stats$UMI.Plate.ID), as.character(sample_stats$Sample.Plate.ID), function(z) paste(sort(unique(z)), collapse = "/"))
+v3_plate_lab <- function(pl) vapply(pl, function(p) {
+  u <- if (p %in% names(v3_umi_of)) v3_umi_of[[p]] else ""
+  if (nzchar(u) && !is.null(v3_umi_low) && any(strsplit(u, "/")[[1]] %in% as.character(v3_umi_low$UMI.Plate.ID)))
+    paste0(p, " [UMI plate ", u, ", failed]") else p }, character(1))
+v3_hold <- character(0)
+if (file.exists(v3_flag_csv)) {
+  v3_fl0 <- read.csv(v3_flag_csv, stringsAsFactors = FALSE)
+  v3_has <- function(r) grepl(paste0("\\b", r, "\\b"), v3_fl0$rules)
+  v3_act <- setNames(v3_rules_info$look_for, v3_rules_info$rule)
+  v3_by_plate <- function(r, what) {
+    x <- v3_fl0[v3_has(r), ]
+    if (!nrow(x)) return(character(0))
+    s <- x %>% dplyr::group_by(plate) %>% dplyr::summarise(n = n(), wells = paste(head(well[well != ""], 12), collapse = ", "),
+                                             why = dplyr::first(reason), .groups = "drop") %>% dplyr::arrange(-n)
+    paste0("<b>", what, ":</b> ", paste0(v3_plate_lab(s$plate), " (", s$n, if (r %in% c("R1", "R2")) " wells" else "",
+                                           ifelse(nzchar(s$wells) & r %in% c("R1", "R2", "R7"), paste0(": ", s$wells), ""), ")", collapse = "; "),
+           ". Action: check the images: ", tolower(v3_act[[r]]), ".")
+  }
+  v3_redflags <- c(v3_redflags,
+    v3_by_plate("R1", "Rows or columns with almost no reads, while the same tags work elsewhere (so not a sequencing problem)"),
+    v3_by_plate("R2", "Plates with 15 or more wells under 5 reads"))
+  x <- v3_fl0[v3_has("R3"), ]
+  if (nrow(x)) v3_redflags <- c(v3_redflags, paste0("<b>Negative controls with 50+ reads (", nrow(x), "):</b> ",
+    paste0(x$image_id, " (", x$reason, ")", collapse = "; "), ". Action: check the images: ", tolower(v3_act[["R3"]]), "."))
+  x <- v3_fl0[v3_has("R4"), ]
+  if (nrow(x)) v3_redflags <- c(v3_redflags, paste0("<b>Positive controls failed or with an insect on top (", nrow(x), "):</b> ",
+    paste0(x$image_id, " (", x$reason, ")", collapse = "; "), "."))
+  x <- v3_fl0[v3_has("R5"), ]
+  if (nrow(x)) {
+    x$bin <- sub(".*contaminant ([^ ;]+).*", "\\1", x$reason)
+    s <- x %>% dplyr::group_by(bin) %>% dplyr::summarise(n = n(), plates = paste(unique(plate), collapse = ", "),
+                                           taxon = sub(".*\\((.*)\\).*", "\\1", dplyr::first(reason)), .groups = "drop")
+    v3_redflags <- c(v3_redflags, paste0("<b>Likely contaminant passing as the specimen:</b> ",
+      paste0(s$bin, " (", s$taxon, ") is the main sequence of ", s$n, " PASS wells on ", s$plates, collapse = "; "),
+      ". These may be empty wells or tiny insects whose own DNA did not amplify. Action: check the images before these go to BOLD."))
+    v3_hold <- c(v3_hold, paste0(nrow(x), " PASS wells whose main sequence is a suspected contaminant: ", paste(x$image_id, collapse = ", ")))
+  }
+  x <- v3_fl0[v3_has("R6"), ]
+  if (nrow(x)) v3_redflags <- c(v3_redflags, paste0("<b>Plates with under 70% confident specimens:</b> ",
+    paste0(v3_plate_lab(x$plate), " (", x$reason, ")", collapse = "; "), ". Action: check the whole plate and the lab sheet (shared extraction run?)."))
+  x <- v3_fl0[v3_has("R7"), ]
+  if (nrow(x)) v3_redflags <- c(v3_redflags, paste0("<b>Anopheles outside CAMP (", nrow(x), " wells):</b> ",
+    paste(head(x$image_id, 20), collapse = ", "), "."))
+}
+v3_info <- character(0)   # explanations that are not red flags
+v3_f50 <- v3_categories %>% dplyr::filter(category_decision == "FAILED") %>%
+  left_join(sample_stats %>% dplyr::select(Label, Count), by = c("pid" = "Label")) %>% dplyr::filter(Count >= 50)
+if (nrow(v3_f50)) {
+  v3_wolb_only <- sum(v3_f50$category %in% 15 & v3_f50$pid %in% get0("qc_tsv_wolb", ifnotfound = data.frame(pid = character(0)))$pid)
+  v3_info <- c(v3_info, paste0("<b>FAILED wells with 50+ raw reads:</b> ", nrow(v3_f50), "; ", v3_wolb_only,
+    " of them contain only Wolbachia DNA (a normal kind of failure)", if (nrow(v3_f50) > v3_wolb_only) paste0("; the other ",
+    nrow(v3_f50) - v3_wolb_only, " by reason: ", paste0(names(table(v3_f50$reason[!(v3_f50$category %in% 15)])), " ",
+    table(v3_f50$reason[!(v3_f50$category %in% 15)]), collapse = "; ")) else "", "."))
+}
+if (exists("v3_bold") && nrow(v3_bold) && any(v3_bold$bip_review != ""))
+  v3_hold <- c(v3_hold, paste0(sum(v3_bold$bip_review != ""), " BIP corrections with 2-3 fixes to review before BOLD (bold_changes_", batch_no, ".csv)"))
+v3_n_flags <- length(v3_redflags)
+v3_verdict <- if (v3_n_flags == 0) "No red flags: the batch looks healthy." else
+  paste0(v3_n_flags, " point", if (v3_n_flags > 1) "s" else "", " to check before anything goes out (below).")
+
+cat('<div id="v3-summary" style="border:1px solid #999; padding:10px; margin:10px 0">')
+cat("<h3>Batch summary</h3>")
+cat(paste0("<p>Batch <b>", batch_no, "</b>. QC version ", Sys.getenv("QC_VERSION", "unknown"), "; rules ", v3_rules(),
+           "; steps ", paste(v3_steps(), collapse = ","), ". Run ", format(Sys.time(), "%Y-%m-%d %H:%M"), ".<br>",
+           "Input (", batch_path, "): ", paste(c(network_tsv, full_fasta), collapse = ", "), "</p>"))
+cat(paste0("<p style='font-size:110%'><b>", v3_verdict, "</b></p>"))
+cat("<p><b>Batch health</b> (normal ranges from batches 60-64, Revio; older batches may differ for reasons that are not problems):</p>")
+cat(v3_h(v3_health))
+if (!is.null(v3_umi) && nrow(v3_umi)) {
+  cat("<details", if (nrow(v3_umi_low)) " open" else "", "><summary><b>UMI plates</b> (specimen wells only, internal BSN plates and test runs left out; low = under 50% PASS or median reads under a quarter of the batch median)</summary>")
+  cat(v3_h(v3_umi %>% dplyr::mutate(low = ifelse(low, "<b>low</b>", ""))))
+  cat("</details>")
+}
+if (length(v3_redflags)) { cat("<p><b>Points to check</b></p><ol>"); cat(paste0("<li>", v3_redflags, "</li>", collapse = "")); cat("</ol>") }
+if (length(v3_info)) cat(paste0("<p>", v3_info, "</p>", collapse = ""))
+cat("<p><b>Hold back from BOLD until checked:</b> ", if (length(v3_hold)) paste(v3_hold, collapse = "; ") else "nothing flagged", ".</p>")
+cat("<p><b>Specimens by decision</b> (every specimen well in the mBRAVE stats files):</p>"); cat(v3_h(v3_dec))
+cat(paste0("<p>To BOLD: <b>", v3_bold_n, "</b> (PASS, not internal or BGE plates, not test runs).</p>"))
+if (nrow(v3_not_bold)) { cat("<p>PASS but not for BOLD:</p>"); cat(v3_h(v3_not_bold)) }
+cat("<p><b>Categories</b>:</p>"); cat(v3_h(v3_cats))
+if (exists("v3_n")) cat(paste0("<p><b>Stop codons (BIP)</b>: main sequences (5+ reads) still with a stop codon after BIP ", v3_n["main_stop"],
+                               "; replaced by a stop-free sequence ", v3_n["main_replaced"], "; category 20 (possible NUMT, ON_HOLD) ",
+                               v3_n["possible_numt"], ". PASS barcodes that change on BOLD: ", if (exists("v3_bold")) nrow(v3_bold) else 0,
+                               " (bold_changes_", batch_no, ".csv).</p>"))
+if (exists("v3_fail_tab")) { cat("<p><b>Not categorised</b> (FAILED / EXCLUDED, with reason):</p>"); cat(v3_h(as.data.frame(v3_fail_tab))) }
+
+cat("<h4>Image checks</h4>")
+if (file.exists(v3_flag_csv)) {
+  v3_fl <- read.csv(v3_flag_csv, stringsAsFactors = FALSE)
+  v3_warn <- file.path(output_path, paste0(batch_no, "_image_flags_WARNING.txt"))
+  if (file.exists(v3_warn)) cat(paste0("<p><b>", paste(readLines(v3_warn), collapse = " "), "</b></p>"))
+  cat(paste0("<p>", sum(v3_fl$kind != "plate"), " wells and ", sum(v3_fl$kind == "plate"), " whole plates to check. Internal and BGE ",
+             "plates (BSN, TOL-, BGE*, EDTA) are left out. Open <a href='", v3_view1, "'>", v3_view1, "</a> (flagged wells) and <a href='",
+             v3_view2, "'>", v3_view2, "</a> (flagged wells on their plates); images load from the image server, so you need ",
+             "network access. Full list: ", basename(v3_flag_csv), ".</p>"))
+  v3_rl <- unlist(strsplit(v3_fl$rules, ";"))
+  v3_ri <- v3_rules_info %>% dplyr::mutate(flagged = vapply(rule, function(r) sum(v3_rl == r), numeric(1)),
+                                    plates = vapply(rule, function(r) paste(head(unique(v3_fl$plate[grepl(r, v3_fl$rules)]), 6), collapse = ", "), character(1))) %>%
+    dplyr::filter(flagged > 0) %>% dplyr::select(rule, flagged, plates, why, look_for)
+  colnames(v3_ri) <- c("Rule", "Flagged", "Plates (first 6)", "Why it was flagged", "What to look for in the image")
+  if (nrow(v3_ri)) cat(v3_h(v3_ri)) else cat("<p>Nothing flagged.</p>")
+  if (nrow(v3_fl)) {
+    cat("<details><summary>Flagged wells and plates (first 100)</summary>")
+    cat(v3_h(head(v3_fl %>% dplyr::select(image_id, rules, reads, qc, reason), 100)))
+    cat("</details>")
+  }
+} else {
+  cat(paste0("<p>Image flags were not produced", if (length(v3_flag_log)) paste0(": ", paste(tail(v3_flag_log, 3), collapse = " ")) else "", ".</p>"))
+}
+cat("</div>")
+cat('<script>document.addEventListener("DOMContentLoaded", function() { var s = document.getElementById("v3-summary"); var h = document.getElementById("header"); if (s && h) { h.parentNode.insertBefore(s, h.nextSibling); } });</script>')
 ```
