@@ -26,7 +26,10 @@ write = "--write" in sys.argv
 only = set(sys.argv[sys.argv.index("--only") + 1].split(",")) if "--only" in sys.argv else None
 dirs = sorted(d for d in os.listdir(src) if os.path.isdir(os.path.join(src, d)) and not d.startswith("."))
 
-SKIP = {"batch43_merged": "identical to batch43", "batch64": "replaced by the cleaned copy batch64_wasp_removed"}
+SKIP = {"batch43_merged": "identical to batch43", "batch64": "replaced by the cleaned copy batch64_wasp_removed",
+        # 8 Dec 2026: the whole batch32 folder's network file has 212 rows (no secondary sequences) for 8,776 wells in its
+        # stats file, so the QC cannot run on it; batch32 is run from its re-sequenced splits (batch32_rerun)
+        "batch32": "network file incomplete (212 rows); the batch is run as batch32_rerun"}
 GROUPS = {}   # new name -> member folders
 for d in dirs:
     m = re.fullmatch(r"(batch\d+)_(\d)", d)

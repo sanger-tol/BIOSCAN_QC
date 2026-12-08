@@ -10,6 +10,7 @@ One row per folder. Checks, per file type:
     UMI tag pairs not in the UMI plate file, duplicate labels, labels without a well (_A1), Group values
   network .tsv: '#' or quote characters, rows with a different number of fields, labels not in the stats files
   .fas: sequence names whose label is not in the .tsv
+  completeness: fewer .tsv labels than half the sample wells with 5+ reads (batch32: 212 for 7,957 wells)
 Standard library only.
 """
 import collections
@@ -48,6 +49,7 @@ for d in sorted(only or os.listdir(src)):
     r = collections.OrderedDict(folder=d, n_stats=len(stats), n_tsv=len(tsvs), n_fas=len(fas))
     labels, hash_plates, quote_plates, badfield, notag, noplate, notinU, nowell, groups = [], [], [], 0, [], [], [], [], collections.Counter()
     missing_cols = set()
+    wells5 = 0
     for s in stats:
         with open(os.path.join(p, s), encoding="utf-8", errors="replace") as f:
             hdr = f.readline().rstrip("\n").split("\t")
@@ -59,6 +61,11 @@ for d in sorted(only or os.listdir(src)):
                     badfield += 1
                 lab = v[0]
                 labels.append(lab)
+                try:
+                    if s.endswith("_sample_stats.txt") and float(v[1]) >= 5:
+                        wells5 += 1
+                except (ValueError, IndexError):
+                    pass
                 if "#" in line:
                     hash_plates.append(plate(lab))
                 if "'" in line or '"' in line:
@@ -109,7 +116,9 @@ for d in sorted(only or os.listdir(src)):
              groups=first([f"{k}={v}" for k, v in groups.most_common()], 5),
              tsv_rows_hash=len(t_hash), tsv_hash_plates=first(t_hash), tsv_rows_quote=len(t_quote),
              tsv_quote_plates=first(t_quote), tsv_bad_fields=t_bad, tsv_labels_not_in_stats=len(set(t_notin)),
-             tsv_not_in_stats_examples=first(t_notin, 3), fas_labels_not_in_tsv=len(set(fa_notin)))
+             tsv_not_in_stats_examples=first(t_notin, 3), fas_labels_not_in_tsv=len(set(fa_notin)),
+             sample_wells_5plus_reads=wells5, tsv_labels=len(tsv_labels),
+             tsv_incomplete=int(wells5 > 0 and len(tsv_labels) < 0.5 * wells5))
     rows.append(r)
     print(d, "done", flush=True)
 new = not os.path.exists(out)
