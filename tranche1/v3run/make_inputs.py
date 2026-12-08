@@ -47,6 +47,8 @@ for d in dirs:
     else:
         if "stale" in d:
             SKIP[d] = "stale (superseded)"
+        elif "partial" in d:   # e.g. batch63_partial_Nov12: an early partial copy; the whole batch folder is run (8 Dec 2026)
+            SKIP[d] = "partial copy (the whole batch folder is run)"
 grouped = {m for ms in GROUPS.values() for m in ms}
 batches = []
 for d in dirs:
