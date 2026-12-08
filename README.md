@@ -289,6 +289,12 @@ All corrections and replacements are listed in `bip_corrections_<batch>.csv` and
 - Categories 13 to 16 are written by the script with the reason (`qc_categories_<batch>.csv`).
 - PASS specimens on internal and BGE plates, controls and test runs are not sent to BOLD (`bold_upload`).
 
+<p align="center">
+  <img src="./docs/figures/release_rule_10pct.png" alt="Release rule evidence"/>
+</p>
+<b>Figure 5.</b> Evidence for the release rule (category 19: a far secondary of another family with under 10% of the main sequence's reads does not hold the specimen). Specimen photos of whole specimens were scored for one or two insects, only counting a second insect that can be seen. <b>A.</b> Every photographed whole specimen with a far secondary, by the secondary's share of the main sequence's reads and its distance from the main sequence; red = two insects seen. <b>B.</b> Other-family secondaries by read share: two insects in 1 of 53 photos under 5% and 3 of 56 at 5-10% (4 of 109 under 10%), against 2 of 10 at 25-50% and 8 of 31 at 50% or more. <b>C.</b> For the specimens the rule releases, the main sequence's family matched the insect in the photo in 115 of 116 judgeable photos. Whiskers are exact 95% intervals. Both insects in a two-insect well come from the same catch, so the reported species is a true occurrence either way; the threshold was kept at 10%.
+<br><br>
+
 The report displays the above table with the number of samples assigned to each category. The categories are also included in the final sample metadata. The Decision column indicates whether the samples assigned these categories are going to be included in the BOLD upload.
 
 <p align="center">
