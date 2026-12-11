@@ -21,6 +21,7 @@ t = open(src).read()
 if "version 3.0, tranche 1" in t:
     sys.exit("Already patched (tranche 1): nothing to do.")
 funcs = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "categories_v3.R")).read().rstrip("\n")
+cm_funcs = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "control_mosquito.R")).read().rstrip("\n")
 problems = []
 
 
@@ -116,29 +117,43 @@ qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(otu_primary != "
 #     where the mosquito was the main sequence, the strongest remaining sequence becomes the main sequence. A well
 #     is EXCLUDED (category 16) only if the mosquito had 5 or more reads and no other arthropod sequence has 5 or
 #     more reads.
-#   v3 (tranche 1b, 27 Nov 2026 review): the mosquito is kept and counts like any other arthropod sequence. A well
-#     whose main sequence is the mosquito (5 or more reads) is EXCLUDED (16) if the mosquito has 200 or more reads
-#     or no other arthropod sequence has 5 or more reads; otherwise the usual rules apply.
+#   v3 (10 Dec 2026, replacing the 27 Nov 2026 review): handled exactly as documented above. The 27 Nov rule kept the
+#     mosquito as an ordinary sequence (EXCLUDED only with 200 or more reads), so in 3 CAMP wells the control mosquito
+#     (126-189 reads) became the barcode and the insect (6-8 reads) was released by the 10% rule; photos showed a
+#     non-mosquito insect in each well. The control mosquito can never be the main sequence.
+# The control mosquito is recognised by its BIN (BOLD:AAA3436) or, since mBRAVE does not always give it that BIN
+# (EXCLUDED, chimera or OTU labels in 8 PASS wells of the full rerun), by its sequence: a Culicidae sequence at least
+# 99% identical to the control reference over an overlap of 500 or more bases (control-like main sequences 99.25-100%,
+# all other mosquito main sequences 80-90% in the full rerun). The control-mosquito sequences are flagged and ignored
+# for the categories (as the February 2026 rerun and the documented rules did); every one of them is kept in
+# control_mosquito_<batch>.csv (one row per sequence, like wolbachia_<batch>.csv, with how it was matched, its identity
+# to the control and what happened to the well).
 qc_rules <- Sys.getenv("QC_RULES", "documented")
 if (!qc_rules %in% c("documented", "v3")) stop("QC_RULES must be 'documented' or 'v3', not '", qc_rules, "'")
-mosquito_wells <- qc_tsv_arthropod_primary %>% filter(otu_primary == "BOLD:AAA3436") %>%
+""" + cm_funcs + """
+qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% ungroup() %>%
+  mutate(control_match = case_when(otu_primary %in% "BOLD:AAA3436" ~ "BIN", TRUE ~ NA_character_))
+v3_cm_cand <- which(is.na(qc_tsv_arthropod_primary$control_match) & qc_tsv_arthropod_primary$f_primary %in% "Culicidae")
+if (length(v3_cm_cand) > 0) {
+  v3_cm_id <- v3_control_identity(qc_tsv_arthropod_primary$sequence[v3_cm_cand])
+  qc_tsv_arthropod_primary$control_match[v3_cm_cand[!is.na(v3_cm_id) & v3_cm_id >= 99]] <- "sequence (99% or more identical)"
+}
+control_mosquito_rows <- qc_tsv_arthropod_primary %>% filter(!is.na(control_match))
+control_mosquito_rows$identity_to_control <- round(v3_control_identity(control_mosquito_rows$sequence), 2)
+mosquito_wells <- qc_tsv_arthropod_primary %>% filter(!is.na(control_match)) %>%
   group_by(pid) %>%
   summarise(mosquito_reads = max(as.numeric(rep_count_primary)), mosquito_is_primary = any(assignment == "primary"),
-            .groups = "drop")
-other_arthropod_max <- qc_tsv_arthropod_primary %>% filter(otu_primary != "BOLD:AAA3436" & p_primary == "Arthropoda") %>%
+            mosquito_matched_by = paste(sort(unique(control_match)), collapse = "; "),
+            mosquito_otu = paste(sort(unique(otu_primary)), collapse = "; "), .groups = "drop")
+other_arthropod_max <- qc_tsv_arthropod_primary %>% filter(is.na(control_match) & p_primary == "Arthropoda") %>%
   group_by(pid) %>% summarise(other_max = max(as.numeric(rep_count_primary)), .groups = "drop")
-if (qc_rules == "v3") {
-  removed_mosquito <- mosquito_wells %>% filter(mosquito_is_primary) %>% left_join(other_arthropod_max, by = "pid") %>%
-    filter(mosquito_reads >= 5) %>%   # a mosquito primary with fewer than 5 reads is a failed well (14), not a mosquito well
-    filter(mosquito_reads >= 200 | is.na(other_max) | other_max < 5) %>% pull(pid) %>% unique()
-  qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(!(pid %in% removed_mosquito))  # category 16
-} else {
+{
   removed_mosquito <- mosquito_wells %>% left_join(other_arthropod_max, by = "pid") %>%
     filter(mosquito_reads >= 5 & (is.na(other_max) | other_max < 5)) %>% pull(pid) %>% unique()
   qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(!(pid %in% removed_mosquito))  # category 16
-  mosquito_lost_main <- qc_tsv_arthropod_primary %>% filter(otu_primary == "BOLD:AAA3436" & assignment == "primary") %>%
+  mosquito_lost_main <- qc_tsv_arthropod_primary %>% filter(!is.na(control_match) & assignment == "primary") %>%
     pull(pid) %>% unique()
-  qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(otu_primary != "BOLD:AAA3436")
+  qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% filter(is.na(control_match))
   # wells left with nothing once the mosquito rows (fewer than 5 reads) are removed: category 14, not "no reason"
   mosquito_only_low <- setdiff(mosquito_wells$pid, c(removed_mosquito, unique(qc_tsv_arthropod_primary$pid)))
   mosquito_new_main <- qc_tsv_arthropod_primary %>% filter(pid %in% mosquito_lost_main) %>%
@@ -148,6 +163,18 @@ if (qc_rules == "v3") {
     mutate(assignment = ifelse(paste(pid, Contig_ID) %in% paste(mosquito_new_main$pid, mosquito_new_main$Contig_ID),
                                "primary", assignment))
 }
+qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% dplyr::select(-control_match)
+v3_cm_outcome <- mosquito_wells %>%
+  dplyr::transmute(pid, well_outcome = dplyr::case_when(
+    pid %in% removed_mosquito ~ "EXCLUDED (16): no other arthropod sequence with 5 or more reads",
+    pid %in% get0("mosquito_only_low", ifnotfound = character(0)) ~ "FAILED (14): only mosquito reads under 5",
+    mosquito_is_primary ~ "control mosquito ignored; strongest other arthropod sequence is the main sequence",
+    TRUE ~ "control mosquito secondary ignored for the category"))
+write.csv(control_mosquito_rows %>% dplyr::rename(matched_by = control_match) %>%
+            dplyr::left_join(v3_cm_outcome, by = "pid") %>% dplyr::arrange(pid, as.numeric(Contig_ID)),
+          file = paste0(output_path, "control_mosquito_", batch_no, ".csv"), row.names = FALSE)
+cat(paste0("Control mosquito matched by sequence only (not BIN BOLD:AAA3436): ",
+           sum(!grepl("BIN", mosquito_wells$mosquito_matched_by)), " wells\\n"))
 cat(paste0("QC rules: ", qc_rules, ". Wells with control mosquito reads (all plates): ", nrow(mosquito_wells),
            "; excluded as mosquito wells (category 16): ", length(removed_mosquito),
            "; kept and categorised as usual: ", nrow(mosquito_wells) - length(removed_mosquito), "\\n"))""")
@@ -226,8 +253,7 @@ v3_pc1 <- intersect(v3_get("p_cont_contamination_exclude1"), v3_get("p_cont_cont
 v3_reasons <- list(  # first matching reason wins
   list(13, "no reads", v3_get("failed_samples")),
   list(13, "no sequence in the mBRAVE results", setdiff(v3_all, unique(as.character(qc_AM_og$pid)))),
-  list(16, if (v3_rules() == "v3") "control mosquito is the primary sequence (200 or more reads, or no other arthropod sequence with 5 or more reads)"
-           else "control mosquito well (mosquito 5 or more reads, no other arthropod sequence with 5 or more reads)", v3_get("removed_mosquito")),
+  list(16, "control mosquito well (mosquito 5 or more reads, no other arthropod sequence with 5 or more reads)", v3_get("removed_mosquito")),
   list(14, "only control mosquito reads (fewer than 5) and no other arthropod sequence", v3_get("mosquito_only_low")),
   list(15, "only non-arthropod sequences", v3_get("removed_non_arthropod")),
   list(14, "main sequence was the positive control, with 1 read", v3_pc1),
