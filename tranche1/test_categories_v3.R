@@ -98,12 +98,15 @@ for (cf in configs) {
 # the default comes from QC_RULES and is "documented"
 Sys.unsetenv("QC_RULES"); stopifnot(v3_rules() == "documented")
 Sys.setenv(QC_RULES = "v3"); stopifnot(v3_rules() == "v3"); Sys.unsetenv("QC_RULES")
-stopifnot(all(v3_decision(c(1:8, 17, 18, 19)) == "YES"), all(v3_decision(9:12) == "ON_HOLD"),
+# version 3.1 (16 Dec 2026): 18 is ON_HOLD again; new 21 and 22 are PASS
+stopifnot(all(v3_decision(c(1:8, 17, 19, 21, 22)) == "YES"), all(v3_decision(c(9:12, 18, 20)) == "ON_HOLD"),
           all(v3_decision(13:15) == "FAILED"), v3_decision(16) == "EXCLUDED")
-stopifnot(all(as.character(c(1:12, 17, 18, 19)) %in% names(v3_cat_colours)))
-stopifnot(grepl("same mBRAVE family", v3_explanation_for("v3")["19"]), !grepl("family", v3_explanation_for("v3")["8"]),
-          !"18" %in% names(v3_explanation_for("v3")),
+stopifnot(all(as.character(c(1:12, 17:22)) %in% names(v3_cat_colours)))
+stopifnot(grepl("same family", v3_explanation_for("v3")["19"]), grepl("15%", v3_explanation_for("v3")["19"]),
+          !grepl("family", v3_explanation_for("v3")["8"]),
+          all(c("18", "21", "22") %in% names(v3_explanation_for("v3"))), all(c("18", "21", "22") %in% names(v3_portal_for("v3"))),
           !"19" %in% names(v3_explanation_for("documented")), !"19" %in% names(v3_portal_for("documented")),
+          !any(c("18", "21", "22") %in% names(v3_portal_for("documented"))),
           "19" %in% names(v3_portal_for("v3")), identical(v3_portal_for("v3")["8"], v3_portal["8"]))
 stopifnot(!any(c("17", "18") %in% names(v3_explanation_for("documented"))), "17" %in% names(v3_explanation_for("v3")))
 # QC_STEPS: default none, unknown names refused
@@ -232,5 +235,71 @@ check("option column category_release_parapred = the old exclusion", opt$categor
       opt$category_release[opt$pid == "cRelP"] == 19)
 fl <- v3_rule_flags(real, main, c("infer5", "release10"))
 check("parapred_pair label on the Phoridae secondary", isTRUE(fl$parapred_pair[fl$pid == "cRelP"][1]))
+
+# ---- version 3.1 (16 Dec 2026): quarter18, split19, release_inferred, cap15 official, tie-break ----
+V31 <- c("infer5", "cap15", "release10", "release_inferred", "quarter18", "split19")
+Sys.setenv(QC_STEPS = paste(c(V31, "bip"), collapse = ",")); check("QC_STEPS accepts the version 3.1 steps", length(v3_steps()) == 7); Sys.unsetenv("QC_STEPS")
+base3 <- rand_seq(658)   # a third species, named Sciaridae (gives its family to near sequences)
+v31_rows <- rbind(
+  row("qRef", 1, "primary", 250, f = "Sciaridae", seq = base3),                                      # named Sciaridae main
+  row("qO", 1, "primary", 20), row("qO", 2, "secondary", 4, f = "Sciaridae", seq = far),              # other family, 20% -> 17
+  row("qH", 1, "primary", 12), row("qH", 2, "secondary", 3, f = "Sciaridae", seq = far),              # other family, exactly 25% -> 18
+  row("qS", 1, "primary", 12), row("qS", 2, "secondary", 4, seq = mutate_seq(base, 30)),              # same family 4.6%, 33% -> 17
+  row("qW", 1, "primary", 12), row("qW", 2, "secondary", 4, f = "Sciaridae", seq = mutate_seq(base, 4)),  # within 2% -> 17
+  row("qU", 1, "primary", 12), row("qU", 2, "secondary", 4, f = "None", seq = rand_seq(658)),          # unnamed, no near main -> 18
+  row("qI", 1, "primary", 12), row("qI", 2, "secondary", 4, f = "None", seq = mutate_seq(base, 30)),  # unnamed, inferred Chironomidae -> 17
+  row("qT", 1, "primary", 12), row("qT", 2, "secondary", 3, seq = mutate_seq(base, 3)),               # tie of strongest weak:
+  row("qT", 3, "secondary", 3, f = "Sciaridae", seq = far),                                          #   lowest contig (within 2%) -> 17
+  row("s19", 1, "primary", 250), row("s19", 2, "secondary", 30, seq = mutate_seq(base, 30)),          # same family only -> 19
+  row("s21", 1, "primary", 250), row("s21", 2, "secondary", 30, seq = mutate_seq(base, 30)),
+  row("s21", 3, "secondary", 8, f = "Sciaridae", seq = far),                                          # + other family 3% -> 21
+  row("sCap", 1, "primary", 250), row("sCap", 2, "secondary", 30, seq = mutate_seq(base, 130)),       # same family 20% -> 9 (cap15)
+  row("rI", 1, "primary", 250, f = "Muscidae", seq = base2),
+  row("rI", 2, "secondary", 20, f = "None", seq = mutate_seq(base3, 10)))                             # unnamed, inferred Sciaridae, 8% -> 21
+v31_main <- v3_main_info(v31_rows[v31_rows$assignment == "primary", ])
+v31_real <- v3_distances(v3_others(v31_rows[v31_rows$rep_count_primary >= 5, ], v31_main))
+v31_weak <- v3_distances(v3_others(v31_rows[v31_rows$rep_count_primary < 5, ], v31_main))
+v31_cat <- function(steps) {
+  sm <- v3_summary(v3_rule_flags(v31_real, v31_main, steps), v31_weak, v31_main, steps)
+  v3_assign(v31_main %>% dplyr::select(pid, main_reads) %>% left_join(sm, by = "pid"), "v3")
+}
+r31 <- v31_cat(V31); g <- function(r, p) r$category[r$pid == p]
+check("qO: other family, 20% of reads -> 17", g(r31, "qO") == 17)
+check("qH: other family, exactly a quarter -> 18 (ON_HOLD)", g(r31, "qH") == 18 && v3_decision(18) == "ON_HOLD")
+check("qS: same family, a third of the reads -> 17", g(r31, "qS") == 17)
+check("qW: within 2% (any family) -> 17", g(r31, "qW") == 17)
+check("qU: unnamed even after inference, a third -> 18", g(r31, "qU") == 18)
+check("qI: unnamed, inferred same family -> 17", g(r31, "qI") == 17)
+check("qT: equal reads, lowest contig (within 2%) is the strongest -> 17", g(r31, "qT") == 17)
+check("s19: same family only -> 19", g(r31, "s19") == 19)
+check("s21: same family + other family under 10% -> 21", g(r31, "s21") == 21)
+check("sCap: same family 20% apart -> 9 (15% cap)", g(r31, "sCap") == 9)
+check("rI: other family by inference, 8% -> 21 with release_inferred", g(r31, "rI") == 21)
+r_noinf <- v31_cat(setdiff(V31, "release_inferred"))
+check("rI: -> 9 without release_inferred (mBRAVE names only)", g(r_noinf, "rI") == 9)
+r_nosteps <- v31_cat(c("infer5", "cap15", "release10"))
+check("without quarter18/split19: qH and qU 17, s21 19 (version 3.0 behaviour)",
+      g(r_nosteps, "qH") == 17 && g(r_nosteps, "qU") == 17 && g(r_nosteps, "s21") == 19)
+sm31 <- v3_summary(v3_rule_flags(v31_real, v31_main, V31), v31_weak, v31_main, V31)
+check("weak18 columns: qH share 0.25, other family or unnamed", sm31$weak18_share[sm31$pid == "qH"] == 0.25 &&
+      sm31$weak18_kind[sm31$pid == "qH"] == "other family or unnamed")
+check("main_otu column in v3_main_info", "main_otu" %in% names(v3_main_info(d[d$assignment == "primary", ])))
+# split19 with bip: a possible NUMT only -> 22; NUMT + other family under 10% -> 21
+n_rows <- rbind(row("n22", 1, "primary", 250, seq = sf1), row("n22", 2, "secondary", 30, f = "None", seq = stop_all),
+                row("n21", 1, "primary", 250, seq = sf1), row("n21", 2, "secondary", 30, f = "None", seq = stop_all),
+                row("n21", 3, "secondary", 8, f = "Sciaridae", seq = sf2))
+nm <- v3_main_info(n_rows[n_rows$assignment == "primary", ]); nr <- v3_distances(v3_others(n_rows, nm))
+st <- c(V31, "bip")
+nres <- v3_assign(nm %>% dplyr::select(pid, main_reads) %>% left_join(v3_summary(v3_rule_flags(nr, nm, st), nr[0, ], nm, st), by = "pid"), "v3")
+check("n22: possible NUMT only -> 22", nres$category[nres$pid == "n22"] == 22)
+check("n21: possible NUMT + other family under 10% -> 21 (riskiest reason)", nres$category[nres$pid == "n21"] == 21)
+check("21 and 22 are PASS", all(v3_decision(c(21, 22)) == "YES"))
+# tie-break in the BIP replacement: equal reads, length and Ns -> lowest contig number
+dt <- rbind(brow("t1", 1, "primary", 250, seq = stop_all), brow("t1", 5, "secondary", 30, seq = sf2),
+            brow("t1", 3, "secondary", 30, seq = stop_free_seq()))
+rt <- v3_bip_step(dt, bc[0, ], old24[0, ])
+check("full tie in the BIP replacement -> lowest contig (3)", identical(rt$df$Contig_ID[rt$df$pid == "t1" & rt$df$assignment == "primary"], "3"))
+rt2 <- v3_bip_step(dt[c(1, 3, 2), ], bc[0, ], old24[0, ])
+check("same result whatever the row order", identical(rt2$df$Contig_ID[rt2$df$pid == "t1" & rt2$df$assignment == "primary"], "3"))
 cat(if (ok) "ALL TESTS PASSED\n" else "SOME TESTS FAILED\n")
 if (!ok) quit(status = 1)

@@ -194,3 +194,120 @@ git push -u origin tranche1-fixes
 git checkout dev && git merge --no-ff tranche1-fixes && git push origin dev
 git tag -a v3.0.0-rc1 -m "Tranche 1 (category fixes), tested on batch43_0, batch10, batch61" && git push origin v3.0.0-rc1
 ```
+
+## Version 3.1 (16 Dec 2026): tests, re-patch, full rerun into v3_1
+
+What changed: `categories_v3.R` (steps cap15 official, release_inferred, quarter18 -> category 18, split19 -> 21/22,
+tie-break, chimera flag), `apply_tranche1.py` (v3_summary gets v3_main and the steps), `apply_v3run.py`
+(qc_categories: weak18_* and main_chimera_label), `test_categories_v3.R` (version 3.1 checks), `v3run/job_v3_array.sh`
+(default QC_STEPS), README Table 1, CHANGELOG section (`changelog_v31_entry.md`). Patch chain checked locally on dev HEAD:
+apply_tranche1 11 ok, apply_tranche2 4 ok, apply_v3run 26 ok, 0 problems.
+
+1. Mac terminal: upload (no images)
+
+```bash
+rsync -av --exclude '*.jpg' --exclude '*.png' --exclude '*_full_images' --exclude '__pycache__' ~/data_checks/BIOSCAN_QC_dev/tranche1 ~/data_checks/BIOSCAN_QC_dev/README.md lp20@farm22:/lustre/scratch126/tol/teams/lawniczak/users/lp20/tranche1_upload/
+```
+
+2. Farm: unit tests (small job). Expect every line PASS and "ALL TESTS PASSED" at the end.
+
+```bash
+U=/lustre/scratch126/tol/teams/lawniczak/users/lp20/tranche1_upload
+mkdir -p /lustre/scratch126/tol/teams/lawniczak/users/lp20/v3_1/logs
+cd /lustre/scratch126/tol/teams/lawniczak/users/lp20/v3_1
+bsub -q normal -n 1 -M 2000 -R "select[mem>2000] rusage[mem=2000]" -o logs/test_v31.%J.out "module load HGI/softpack/users/aw43/aw43_bioscan-aw43_bioscan-4-aw43_bioscan-4/1 && Rscript $U/tranche1/test_categories_v3.R"
+grep -c "^PASS" logs/test_v31.*.out
+grep "FAIL\|ALL TESTS" logs/test_v31.*.out
+```
+
+3. Farm: re-patch the dev clone (only after the tests pass; nothing is committed)
+
+```bash
+bash $U/tranche1/v3run/prepare_v31.sh
+```
+
+4. Farm: batch list for the new run (new batches are picked up if their folders are in mbrave_batch_data;
+check the printed list and that there are no PROBLEMS before --write)
+
+```bash
+MBRAVE=/lustre/scratch126/tol/teams/lawniczak/projects/bioscan/bioscan_qc/mbrave_batch_data
+cd /lustre/scratch126/tol/teams/lawniczak/users/lp20/v3_1
+python3 $U/tranche1/v3run/make_inputs.py $MBRAVE .
+python3 $U/tranche1/v3run/make_inputs.py $MBRAVE . --write
+```
+
+5. Farm: submit (one element per batch, 20 at a time)
+
+```bash
+cd /lustre/scratch126/tol/teams/lawniczak/users/lp20/v3_1
+cp $U/tranche1/v3run/job_v3_array.sh .
+N=$(($(wc -l < batches_v3.tsv) - 1))
+bsub -J "v31[1-$N]%20" < job_v3_array.sh
+bjobs | head
+```
+
+6. After the run: commit on tranche1-fixes once the results are checked (not before).
+
+## Version 3.2 (17 Dec 2026): control mosquito rule, full rerun into v3_2
+
+What changed: `control_mosquito.R` (`v3_control_match`: BIN BOLD:AAA3436, mBRAVE name *Anopheles gambiae*, Culicidae
+99%+ or *Anopheles* 93%+ identical to the control; `v3_mosquito_excluded`: 200+ control mosquito reads exclude the whole
+well), `apply_tranche1.py` (step 2.6 uses both; `mosquito_reads` is the total, new `mosquito_largest_sequence`; new
+reason for 16), `categories_v3.R` (category 16 explanation), `test_control_mosquito.R` and
+`tests/control_mosquito_test.fasta` (77 sequences, 10 well cases), README (version 3.2 section, step 2.6, Table 1),
+CHANGELOG section (`changelog_v32_entry.md`), `v3run/prepare_v32.sh`, `v3run/v32_run_check.py` with the expected lists
+in `v3run/v32_expected/`, `v3run/job_v3_array.sh` (refuses to run without the 3.2 code). QC_STEPS are unchanged.
+Patch chain checked locally on dev HEAD: apply_tranche1, apply_tranche2 and apply_v3run all ok, 0 problems.
+
+QC v3.1 must be committed first (`prepare_commit_v31.sh`, then commit), so the v3.1 run stays traceable.
+
+1. Mac terminal: upload (no images)
+
+```bash
+rsync -av --exclude '*.jpg' --exclude '*.png' --exclude '*_full_images' --exclude '__pycache__' ~/data_checks/BIOSCAN_QC_dev/tranche1 ~/data_checks/BIOSCAN_QC_dev/README.md lp20@farm22:/lustre/scratch126/tol/teams/lawniczak/users/lp20/tranche1_upload/
+```
+
+2. Farm: unit tests (small job). Both must end with "ALL ... TESTS PASSED".
+
+```bash
+U=/lustre/scratch126/tol/teams/lawniczak/users/lp20/tranche1_upload
+mkdir -p /lustre/scratch126/tol/teams/lawniczak/users/lp20/v3_2/logs
+cd /lustre/scratch126/tol/teams/lawniczak/users/lp20/v3_2
+bsub -q normal -n 1 -M 2000 -R "select[mem>2000] rusage[mem=2000]" -o logs/test_v32.%J.out "module load HGI/softpack/users/aw43/aw43_bioscan-aw43_bioscan-4-aw43_bioscan-4/1 && cd $U/tranche1 && Rscript test_control_mosquito.R && Rscript test_categories_v3.R"
+grep "FAIL\|ALL\|matched by" logs/test_v32.*.out
+```
+
+3. Farm: re-patch the dev clone (only after the tests pass; nothing is committed)
+
+```bash
+bash $U/tranche1/v3run/prepare_v32.sh
+```
+
+4. Farm: batch list for the new run
+
+```bash
+MBRAVE=/lustre/scratch126/tol/teams/lawniczak/projects/bioscan/bioscan_qc/mbrave_batch_data
+cd /lustre/scratch126/tol/teams/lawniczak/users/lp20/v3_2
+python3 $U/tranche1/v3run/make_inputs.py $MBRAVE .
+python3 $U/tranche1/v3run/make_inputs.py $MBRAVE . --write
+```
+
+5. Farm: submit (one element per batch, 20 at a time)
+
+```bash
+cd /lustre/scratch126/tol/teams/lawniczak/users/lp20/v3_2
+cp $U/tranche1/v3run/job_v3_array.sh .
+N=$(($(wc -l < batches_v3.tsv) - 1))
+bsub -J "v32[1-$N]%20" < job_v3_array.sh
+```
+
+6. Farm: check against v3.1 (expected: only the 28 wells with 200+ control mosquito reads move to 16, plus the 15
+wells with a newly matched A. gambiae copy; "ALL CHECKS OK")
+
+```bash
+module load HGI/softpack/users/jd45/bioinfo_JN/1
+cd /lustre/scratch126/tol/teams/lawniczak/users/lp20
+python $U/tranche1/v3run/v32_run_check.py v3_1 v3_2 $U/tranche1/v3run/v32_expected v3_2/checks
+```
+
+7. After the checks: commit on tranche1-fixes and push the branch (not main).

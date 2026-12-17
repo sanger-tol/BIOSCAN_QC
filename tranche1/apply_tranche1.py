@@ -210,7 +210,7 @@ v3_main <- v3_main_info(qc_tsv_arthropod_primary)
 v3_real <- v3_rule_flags(v3_distances(v3_others(all_arthropod_sequences, v3_main)), v3_main,
                          if (v3_rules() == "v3") v3_steps() else character(0))
 v3_weak <- v3_distances(v3_others(weak_sequences, v3_main))
-v3_sum <- v3_summary(v3_real, v3_weak)
+v3_sum <- v3_summary(v3_real, v3_weak, v3_main, if (v3_rules() == "v3") v3_steps() else character(0))   # version 3.1: main_info/steps for 18, 21, 22
 v3_cols <- setdiff(names(v3_sum), "pid")
 qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% ungroup() %>%
   dplyr::select(-any_of(c(v3_cols, "category", "category_explanation", "category_decision"))) %>%
@@ -285,7 +285,7 @@ cat(paste0("Specimens with control mosquito reads: ", sum(v3_categories$mosquito
            paste(names(table(v3_categories$category_decision[v3_categories$mosquito_reads > 0])),
                  table(v3_categories$category_decision[v3_categories$mosquito_reads > 0]), collapse = ", "), ")\n"))
 write.csv(v3_categories, file = paste0(output_path, "qc_categories_", batch_no, ".csv"), row.names = FALSE)
-cat("Specimens without a category 1-12 or 17-20:\n")
+cat("Specimens without a category 1-12 or 17-22:\n")
 v3_fail_tab <- v3_failed %>% count(category, category_decision, reason)
 for (i in seq_len(nrow(v3_fail_tab))) {
   cat(paste0("  ", ifelse(is.na(v3_fail_tab$category[i]), "none", v3_fail_tab$category[i]), "  ",

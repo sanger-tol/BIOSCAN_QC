@@ -154,8 +154,10 @@ v3_categories <- v3_categories %>%
               dplyr::select(pid, any_of(c(names(v3_option_sets), "released_by", "held_by", "cap15_would_hold",
                                           "mbrave_main_contig", "t1_main_contig", "released_parapred",
                                           "reason_19", "real_far_same_family", "real_far_minor_other", "real_far_numt",
-                                          "real_far_released_parapred"))) %>%
-              distinct(pid, .keep_all = TRUE), by = "pid")
+                                          "real_far_released_parapred", "weak18_contig", "weak18_share", "weak18_kind"))) %>%
+              distinct(pid, .keep_all = TRUE), by = "pid") %>%
+  # version 3.1 (16 Dec 2026): mBRAVE's chimera label on the main sequence, kept as a flag (the main is not changed)
+  mutate(main_chimera_label = pid %in% v3_main$pid[grepl("chimera", v3_main$main_otu)])
 v3_bu_all <- v3_bold_upload(v3_categories$pid, v3_categories$category_decision, v3_categories$run_variant)
 v3_categories$bold_upload <- v3_bu_all$bold_upload
 v3_categories$bold_reason <- v3_bu_all$bold_reason

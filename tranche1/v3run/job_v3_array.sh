@@ -60,10 +60,11 @@ module load "$R_MOD"
 mkdir -p "$W/rmd" "$W/qc_v3"
 cp "$REPO/QCBioscan_rerun.Rmd" "$W/rmd/qc.Rmd"
 export QC_VERSION="$(git -C "$REPO" describe --always --dirty --tags) (branch $(git -C "$REPO" rev-parse --abbrev-ref HEAD))"
-export QC_RULES=v3 QC_STEPS="infer5,release10,bip" BIP_CORRECTIONS_DIR="$W/bip/"
+# version 3.1 (16 Dec 2026): official steps; QC_STEPS can be set when submitting to run another set
+export QC_RULES=v3 QC_STEPS="${QC_STEPS:-infer5,cap15,release10,release_inferred,bip,quarter18,split19}" BIP_CORRECTIONS_DIR="$W/bip/"
 export batch_path="$W/bip_corrected/" output_path="$W/qc_v3/" batch_no="$B"
 export V3_TOOLS="$U/tranche1"   # flag_for_images.py and generate_plates.py, run from the report (system python3, standard library only)
-echo ">>> render $B $(date); QC $QC_VERSION"
+echo ">>> render $B $(date); QC $QC_VERSION; steps $QC_STEPS"
 Rscript -e "rmarkdown::render(input = '$W/rmd/qc.Rmd', output_format = 'html_document', output_file = paste0('QCBioscan_v3_', Sys.getenv('batch_no'), '.html'), output_dir = Sys.getenv('output_path'), intermediates_dir = Sys.getenv('output_path'), knit_root_dir = Sys.getenv('output_path'))" \
   || { echo "!!! render failed: $B"; exit 1; }
 

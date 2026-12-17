@@ -1,5 +1,208 @@
 # Changelog
 
+## Version 3.1 (agreed 16 Dec 2026; branch `tranche1-fixes`, not yet merged)
+
+Category changes agreed by Lyndall on 16 Dec 2026. Evidence for each rule is in the "BIOSCAN QC v3 evidence" slide deck and the checks below. The QC v3 full rerun (v3_full2) is the reference for all numbers.
+
+- **Category 18 (ON_HOLD, step `quarter18`).**
+  - Applies to a 5–49 read main whose other sequences are all weak (1–4 reads).
+  - The well goes to 18 if its strongest weak sequence (most reads; ties: lowest contig number) meets all of these:
+    - more than 2% from the main;
+    - not the same family (names after the 5% inference);
+    - a quarter (25%) or more of the main's reads.
+  - Otherwise the well stays 17 (PASS).
+  - New columns `weak18_contig`, `weak18_share` and `weak18_kind` in `qc_categories`.
+  - Estimate: 368 wells (253 BIOSCAN partner).
+- **Category 19 split (step `split19`).** All three stay PASS.
+  - 21: at least one far secondary is another family under 10% of the main's reads.
+  - 22: otherwise, at least one possible NUMT.
+  - 19: same family only.
+- **15% cap on the same-family rule (step `cap15`, now official).** A same-family far secondary clears the well only if it is comparable and no more than 15% from the main.
+  - Estimate: 3,791 wells (3,230 partner) of 19, 21 and 22 go ON_HOLD (9 or 10).
+- **Inferred family names in the release rule (step `release_inferred`).**
+  - Estimate: 1,016 wells (832 partner) move from 9/10 to 21.
+- **Equal reads.** A full tie in the BIP replacement is broken by the lowest contig number, so a rerun gives the same barcode.
+- **Chimera-labelled mains.** These are kept, as in February 2026, and flagged in the new `qc_categories` column `main_chimera_label`.
+- **Category 11** is unchanged (ON_HOLD); moving it to PASS is to be considered.
+- **Decisions:** 18 is ON_HOLD (it had been merged into 17 in version 3.0); 21 and 22 are PASS. New colours for 21 and 22.
+- **Job:** `job_v3_array.sh` now defaults to `QC_STEPS=infer5,cap15,release10,release_inferred,bip,quarter18,split19`.
+- **Unit tests:** `test_categories_v3.R` has new checks for 18, 21, 22, `release_inferred`, `cap15` and the tie-break.
+- **Partner PASS (estimate on v3_full2):** 429,198 (QC v3) → 426,547 (QC v3.1).
+
+**QC v3.1 full rerun (job 797725, 16 Dec 2026, run folder `v3_1`).**
+- **Run:** 77 batches, all finished: the 75 of QC v3 plus batch67 and batch68. The dev clone was re-patched with `prepare_v31.sh` (both checks OK), and the unit tests passed. QC_STEPS were infer5, cap15, release10, release_inferred, bip, quarter18 and split19.
+- **Checks against QC v3 (v3_full2), 74 batches:**
+  - Same wells: 627,451, with the same count in every batch.
+  - Category moves are only the intended ones:
+
+    | Move | Wells |
+    |---|---|
+    | 19 → 21 | 17,051 |
+    | 19 → 9 | 2,259 |
+    | 19 → 22 | 1,363 |
+    | 9 → 21 | 902 |
+    | 19 → 10 | 778 |
+    | 17 → 18 | 368 |
+    | 10 → 21 | 88 |
+
+  - Main sequences: 543,340 of 543,341 are identical. The 1 difference is NMCC_015_D9 (ON_HOLD in both runs), an equal-read tie now broken by the lowest contig number.
+- **Checks against the estimate:**
+  - Every category matches except 9, 10, 21 and 22: 737 wells (595 partner) differ.
+  - Cause: a same-family sequence more than 15% away that also has a stop codon in every frame after BIP is cleared as a possible NUMT (category 22) rather than held (9/10). The estimate had counted it as held.
+  - So the 15% cap holds 3,037 wells (2,621 partner), not 3,791.
+- **New columns:**
+  - `main_chimera_label`: 868 wells (645 PASS).
+  - Category 18: 368 wells, all with the strongest weak sequence another family or unnamed at 25%+ of the reads. No category 17 well meets that condition.
+- **Partner PASS:** 429,198 (QC v3) → 427,137 (QC v3.1).
+- **New batches:**
+  - batch67: 8,840 wells, 7,833 PASS;
+  - batch68: 8,889 wells, 7,797 PASS.
+- **Scripts:** `tranche1/v3run/v31_run_check.py`, `v31_barcode_check.py`
+- **Output:** `v3_1/checks/`
+
+### Checks behind version 3.1 (10–16 Dec 2026)
+
+**Category 17 photo check (Lyndall, 14 Dec 2026; `tranche1/cat17_check/`, not yet in the code):** question from the team: in category 17 (main 5-49 reads, every other arthropod sequence 1-4 reads), is a well confident when the strongest other sequence is close to the main (e.g. main 5 reads, other 4)? Full rerun v3_full2, 7,392 category 17 wells: main median 19 reads; strongest other sequence 1 read in 5,233 wells, 2 in 977, 3 in 648, 4 in 534; other at least half the main's reads in 203 wells (2.7%; main 5 and other 4: 39). Photo check (`make_image_check_cat17.py`, whole organisms on BIOSCAN partner plates with a photo, scored blind in `cat17_check_scoring.csv`, results in `cat17_check_scored.csv`): group A, 25 random wells with the other sequence at least half the main's reads (main 5-8, other 3-4; 60 such wells had a photo); group B, 25 random category 17 wells with a lower ratio. One insect: A 24 of 25, B 25 of 25. Main family matches the photo: A 15, does not match 6, can't tell 4; B 22, 1, 2 (6 of 21 judgeable vs 1 of 23; Fisher's exact p = 0.04). In 3 group A wells (MOZZ00000871A_A11, MOZZ00000901A_A7, YWTP_030_B7) the photo matches the other sequence's family; in 3 (SHAP_014_B11, OUMK_005_F12, BAYS_016_G11) and the one group B mismatch (HLNR_014_F4) neither family. All 6 group A mismatches have another family or no family name as the other sequence; group A wells whose other sequence is the same family more than 2% away (8 judgeable) or within 2% (2) all matched. Proposal for the team (not coded): category 17 needs the strongest other sequence to have under half the main's reads; otherwise ON_HOLD. Wells affected in v3_full2: 203 if applied to all (other family or unnamed 126, same family more than 2% away 66, within 2% 11), 126 if applied only when the other sequence is another family or unnamed. Figure `tranche1/cat17_check/cat17_2x_rule.png` (make_cat17_figure.py), counts in `cat17_2x_rule_counts.csv`. Limits: 25 wells per group; mBRAVE family names are less reliable at very low read counts, so some "neither family" cases may be naming, not the wrong insect.
+
+**Category 17 photo check, part 2 (Lyndall, 14 Dec 2026; `tranche1/cat17_check/make_image_check_cat17b.py`, scored blind in `cat17_check_b_scoring.csv`, results in `cat17_check_b_scored.csv`):** the half-of-main line in part 1 had no photos between "other at least half the main" and "other mostly 1 read", so it was not chosen by the data. Group C: 25 random category 17 wells whose strongest other sequence is another family or has no family name (more than 2% from the main) with a quarter to under half of the main's reads (84 eligible; main 5-8 with other 2, or main 10-15 with other 3-4). One insect: 22, two insects 1 (NENM_007_C10), can't tell 2 (empty-looking wells). Main family matches the photo: 13, does not match 9, can't tell 3. In 5 of the 9 the photo is the other sequence's family (OUMK_027_G3, MOZZ00000900A_E12, NEWI_036_F5, SHAP_020_B3, YWTP_021_H3) and in 2 it could be (MOZZ00000876A_C2, RBGB_004_G11); all 3 group C wells with no family name for the main were wrong. Parts 1 and 2 together, other sequence another family or unnamed, judgeable photos: other under a quarter of the main's reads 1 of 11 wrong (9%), a quarter to half 9 of 23 (39%), half or more 6 of 11 (55%); other sequence same family or within 2%, any ratio, 0 of 21. Revised proposal for the team (not coded): category 17 well ON_HOLD when its strongest other sequence is another family (or the family name is missing) and has a quarter of the main's reads or more; wells affected in v3_full2: 380 (of 7,392 category 17 wells; with the quarter applied to every relationship 672). A main with 17 or more reads always keeps PASS (4 reads is under a quarter). Figure `tranche1/cat17_check/cat17_quarter_rule.png` (make_cat17_figure2.py), counts in `cat17_quarter_rule_counts.csv`, all scored photos in `cat17_check_all_scored.csv`. Limits: below a quarter the photos are mostly wells with a 1-read other sequence; wells with a main of 13-20 reads and a 3-4-read other (just under a quarter) have few photos.
+
+### Check: QC v3.1 categories estimated from the v3 full rerun (15 Dec 2026)
+
+- **Method:** the proposed category changes were applied to the v3_full2 output. The QC code was not changed and nothing was rerun.
+  - Category 17 is split into 17 and 18, using `cat17_rule_with_inference.csv` (held_borrowed).
+  - Category 19 is split into 19, 21 and 22 from reason_19. When a well has more than one reason, it goes under the riskiest: another family under 10%, then likely NUMT, then same family.
+- **Results, BIOSCAN partner wells:**
+
+  | Category | Wells |
+  |---|---|
+  | 17 | 5,252 |
+  | 18 | 253 |
+  | 19 | 65,570 |
+  | 21 | 14,108 |
+  | 22 | 556 |
+
+  - PASS goes from 429,198 to 428,945.
+- **All wells:**
+
+  | Category | Wells |
+  |---|---|
+  | 17 | 7,024 |
+  | 18 | 368 |
+  | 19 | 78,200 |
+  | 21 | 17,272 |
+  | 22 | 680 |
+
+- Extras per well were also counted for each v3.1 category.
+- **Script:** `tranche1/v3run/v31_estimate.py`
+- **Output:** `v3_full2/v31_estimate/`
+
+### Check: category 19 plate match at 99%, and equal-read ties (16 Dec 2026)
+
+**Plate match.** The plate match was redone at 99% for all 74 batches of v3_full2. It replaces the 100%-identical first pass in `carry_plate`.
+- **What was matched (364,135 sequences):**
+  - every other sequence with 5+ reads more than 2% from the main in category 19 wells (250,140 sequences);
+  - the main of every category 19 well;
+  - the main of a 1-in-10 sample of category 1 wells (17,843), as a baseline.
+- **How:** the contamination step 1b method. Raw mBRAVE sequences were used on both sides; a match is 99%+ identity over 500+ bases and 80%+ of the shorter sequence.
+- **Same-family extras matching a specimen on the same plate:** 9,830 at 99%, against 3,224 in the first pass.
+- **Same-family limits (tiers), with 99% matching, v3.1 category 19, partner wells:**
+
+  | Tier | Partner wells |
+  |---|---|
+  | 1: more than 15% away | 2,769 |
+  | 2: plate match, 10%+ of reads | 2,737 |
+  | 3: 50%+ of reads | 2,433 |
+  | 4: plate match, under 10% | 2,279 |
+  | PASS as now | 55,251 |
+
+- **Mains:** the main matched another specimen on its own plate in 48–56% of category 19 wells, and in 65% of the category 1 baseline. Neighbours made up 42–46% of those plate matches, against 42% in the baseline; 7.5% would be expected if the matches were placed at random.
+- **Scripts:** `tranche1/contamination/cat19_plate_match.py`, `cat19_plate_summary.py`
+- **Output:** `v3_full2/contamination/cat19_plate/`
+
+**Equal-read ties.** A tie is an other sequence with 5+ reads and exactly as many reads as the main. Sequences that replaced the main in step 2.4 or the BIP step are left out.
+- 687 wells (490 partner) have a tie.
+- 660 of these are more than 2% apart, and 331 of those are both at the 250-read cap.
+- 37 are PASS (30 partner): category 19 has 35 and category 21 has 2. The rest are already ON_HOLD.
+- **Script:** `tranche1/v3run/equal_read_ties.py`
+- **Output:** `v3_full2/ties/`
+
+**Why the first pass differs (checked 16 Dec 2026).** The first pass (`carry_plate`, made inline on 13 Dec 2026 and not saved as a script) matched an extra to the main of another well when the two QC v3 sequences were exactly identical (whole sequence, upper case, gaps removed) and had the same value in the `partner_plate` column of `all_arthropod_sequences`. That column holds the partner code (for example HIRW), not the plate: batch10 has 10 values for 92 plates. So `carry_plate` meant "identical to a main from the same partner in the batch", not "on the same plate". Mains of all wells with an arthropod main were used, and repeat runs were not left out. `carry_umi` was the same test on `UMI.Plate.ID` alone (run not included); it was not used in the tiers.
+- Of the 797 old matches the 99% run does not place on the same plate, 719 matched only mains on other plates of the same partner.
+- The other 75 had an identical main on the same plate: 10 are under 500 bases (the 99% run needs 500+), 34 found no 99% match in the raw mBRAVE sequences, 16 were not among the 99% run's queries, and 15 were placed elsewhere. Not checked further yet.
+- Script: `tranche1/contamination/cat19_old_vs_new_check.py`.
+
+### Check: release rule with borrowed family names, and strong same-family extras (16 Dec 2026)
+
+**Release rule with borrowed family names.** QC v3 categories 9 and 10 were tested using the family names the QC already works out with the 5% borrowing (`main_f_used`, `sec_f_used` in `other_sequences`).
+
+A well would pass (v3.1 category 21) when every extra that holds it is another family with under 10% of the main's reads.
+
+| | Wells (partner) | Would pass | Still without a family name after borrowing |
+|---|---|---|---|
+| Category 9 | 18,028 (15,267) | 925 (757) | 3,485 (3,032) |
+| Category 10 | 8,453 (6,218) | 91 (75) | 1,236 (898) |
+
+- Total: about 1,016 wells (832 partner).
+- Holding extras: 36,790. Of these, 8,319 have no family name even after borrowing, and 1,856 would be released.
+
+**Strong same-family extras (QC v3 category 19).**
+- **50%+ of the main's reads:** 6,149 extras in 5,333 wells (4,050 partner).
+- **Equal reads:** 41 extras in 41 wells.
+- **More reads than the main:** 346 extras in 335 wells.
+  - 325 are the former main sequence, replaced in the BIP step (stop codon in every frame).
+  - 2 were replaced in step 2.4.
+  - 19 have not been checked yet.
+
+- **Script:** `tranche1/v3run/release_infer_test.py`
+- **Output:** `v3_full2/release_infer_test/`
+
+### Checks before the QC v3.1 rerun (16 Dec 2026)
+
+**15% cap on the same-family rule (agreed for v3.1).**
+- A same-family other sequence counts as cleared only when it is comparable and no more than 15% different, as step `cap15` in `categories_v3.R`.
+- **Wells moved to ON_HOLD (9 or 10):** 3,791 (3,230 partner) of v3.1 categories 19, 21 and 22.
+- **Evidence:** in the 5% calibration, the closest named barcode is the same family 47% of the time at 15–20% and 16% beyond 20%.
+- **Script:** `tranche1/v3run/cap15_v31.py`
+- **Output:** `v3_full2/cap15_v31/`
+
+**Equal reads (agreed).** 687 wells have a tie; 37 of them are PASS (35 category 19, 2 category 21), and all of those are same family or likely NUMT.
+- Different-family ties more than 2% apart are already ON_HOLD through the 10% rule.
+- The code change is a fixed choice, so a rerun gives the same barcode.
+
+**Other sequences with more reads than the main (category 19, same family): 19 wells, all explained by the replacement rules.**
+- **16 wells:** the main was replaced in the BIP step, and the stronger sequence has stop codons in every frame (14) or no family name (2).
+- **2 wells:** step 2.4 took the most similar sequence, not the strongest.
+- **1 well:** the main was human and was replaced by the strongest phylum-Arthropoda sequence; the stronger sequence had no taxonomy.
+
+Across QC v3, 3,997 of 543,341 wells with a main have a stronger arthropod sequence, and every one had its mBRAVE main replaced by one of these rules.
+- **Script:** `tranche1/v3run/overtake_check.py`
+- **Output:** `v3_full2/overtake_check/`
+
+**Chimeric main sequences (decision pending).** 868 wells have a main labelled chimera by mBRAVE; 651 are PASS (522 partner).
+- Secondary chimeras are removed.
+- A chimeric main is kept unless it is the only sequence and has 1–4 reads.
+
+**Chimeric main sequences: what the check shows (16 Dec 2026).**
+- **February code:** `QCBioscan_postSCR_v1.Rmd` handled chimeras the same way as QC v3. Chimeric secondaries were removed, and a chimeric main was kept unless it was the only sequence with 1–4 reads. Of the 868 wells, February gave PASS to 831 and QC v3 gives PASS to 651; 639 are PASS in both.
+- **Test:** each main was aligned whole, and as two halves, against the other mains of its batch and the other sequences in the well.
+
+| Result | Wells | Partner PASS |
+|---|---|---|
+| Whole sequence 99%+ identical to another specimen's main or a well sequence (a real barcode) | 588 | 405 |
+| Halves match two different sequences at 99%+, more than 2% apart, and nothing matches the whole (chimera pattern) | 3 | 1 |
+| Unresolved | 277 | 116 |
+
+- **Script:** `tranche1/v3run/chimera_check.py`
+- **Output:** `v3_full2/chimera_check/` (`chimera_wells.csv`, `chimera_examples.fasta`)
+- **BLAST of the 12 examples (NCBI core_nt, RID J5DPKWW2014, 16 Dec 2026).**
+  - **Real barcodes:** 6 matched one species over the full length at 98.6–100%: Parachironomus gracilior, Megaselia ruficornis, Fannia, Culicoides impunctatus, Chironomidae sp. and Mycomya nitida. These include BAYS_003_H6, which the half-sequence test had called a chimera, so that test over-calls.
+  - **Inconclusive:** the other 6 had only distant references, at 87.6–98.2%.
+  - None showed the partial-cover pattern of a chimera. The one possible exception is EWTA_008_C11, whose hits cover 51–100% of the sequence.
+- **BLAST of the halves of the 4 unclear examples (RID J5E1REF2014, 16 Dec 2026; no BIOSCAN hits).**
+  - **No sign of a chimera:** for EWTA_008_C11, NTML_014_A8 and RRNW_255_E2, both halves match the same genus (Diadegma, Rhopalomyia) or family (Cecidomyiidae) at about the same identity (94–97%). These are single insects with no close reference.
+  - **Possible chimera, not resolved:** in TOL-BGEG-067_C7 (a non-partner plate, already ON_HOLD as category 9), the first half matches Platypalpus (Hybotidae) at 91%. The second half matches Leucophenga (Drosophilidae) at 88.5% and Euhybus (Hybotidae) at 88.2%.
+  - **Decision:** keep chimeric mains as February did, with a flag column.
+
 ## Unreleased (branch `dev`, to become version 3.0)
 
 Changes to `QCBioscan_rerun.Rmd`, the script used for the February 2026 rerun (`qc_reports_rerun_Feb2026`).

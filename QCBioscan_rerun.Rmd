@@ -1543,6 +1543,22 @@ cat(paste(
 #                                     instead of 9/10; 8 stays "all within 2%". A 5-49 read main with such
 #                                     secondaries stays 12 (ON_HOLD).
 # Categories 1-10 are the same under both except that 1b moves rule-A specimens from 9/10 to 19; 11/12 differ for 5-49 read mains.
+#
+# Version 3.1 (agreed 16 Dec 2026; evidence deck "BIOSCAN QC v3 evidence", slides 25 and 43-58). Official steps:
+#   QC_STEPS=infer5,cap15,release10,release_inferred,bip,quarter18,split19
+#   cap15             a same-family far secondary clears the specimen only if comparable and no more than 15% different
+#                     (at 15-20% the closest named barcode is the same family only 47% of the time)
+#   release_inferred  the 10% release rule uses the family names after the 5% inference (was: mBRAVE names only)
+#   quarter18         5-49 read main, only weak (1-4 read) other sequences: if the strongest weak sequence (most reads,
+#                     ties: lowest contig number) is more than 2% from the main, not the same family (inferred names) and
+#                     has a quarter (25%) or more of the main's reads -> new category 18 (ON_HOLD); else 17 (PASS)
+#                     (photo check, 75 specimens: the main was the wrong family in 15 of 34 in that zone, 1 of 32 elsewhere)
+#   split19           category 19 split by what cleared the far secondaries (riskiest first): 21 = at least one other
+#                     family under 10% of the reads; 22 = at least one possible NUMT (and no other family); 19 = same
+#                     family only. All PASS.
+# Equal reads: the main is mBRAVE's primary; a replacement in the BIP step breaks a full tie by the lowest contig number,
+# so a rerun gives the same barcode. Chimera-labelled main sequences are kept (as in Feb 2026) and flagged in
+# qc_categories (main_chimera_label).
 v3_rules <- function() {
   r <- Sys.getenv("QC_RULES", "documented")
   if (!r %in% c("documented", "v3")) stop("QC_RULES must be 'documented' (tranche 1a) or 'v3' (tranche 1b), not '", r, "'")
@@ -1607,8 +1623,9 @@ v3_same_family_named <- function(f, main_f) {
 v3_steps <- function() {
   s <- trimws(strsplit(Sys.getenv("QC_STEPS", ""), ",")[[1]])
   s <- s[nzchar(s)]
-  bad <- setdiff(s, c("infer15", "infer5", "cap15", "release10", "parapred10", "bip"))
-  if (length(bad)) stop("unknown QC_STEPS: ", paste(bad, collapse = ", "), " (allowed: infer5, cap15, infer15, release10, bip)")
+  allowed <- c("infer15", "infer5", "cap15", "release10", "release_inferred", "parapred10", "bip", "quarter18", "split19")
+  bad <- setdiff(s, allowed)
+  if (length(bad)) stop("unknown QC_STEPS: ", paste(bad, collapse = ", "), " (allowed: ", paste(allowed, collapse = ", "), ")")
   s
 }
 # Steps split for the full rerun (6 Dec 2026): infer5 = inferred family names (closest named main within 5%),
@@ -1716,7 +1733,10 @@ v3_rule_flags <- function(real, main_info, steps = v3_steps(), fams = NULL) {
     o <- v3_none(real$o_primary); f <- v3_none(real$f_primary)
     # 6 Dec 2026 (Lyndall): the parasitoid/predator list is R&D, not part of the categories. The release rule applies
     # to every pair of named families; step "parapred10" (R&D option column only) re-applies the old exclusion.
-    release <- !same & f != "None" & real$main_f != "None" & f != real$main_f &
+    # version 3.1 (16 Dec 2026): with release_inferred, the family names after the 5% inference are used
+    rf <- if ("release_inferred" %in% steps) sec_f_used else f
+    rm <- if ("release_inferred" %in% steps) main_f_used else real$main_f
+    release <- !same & rf != "None" & rm != "None" & rf != rm &
       !is.na(real$reads / real$main_reads) & real$reads / real$main_reads < 0.10
     if ("parapred10" %in% steps) release <- release & !v3_is_parapred(f, real$main_f, o, real$main_o)
   }
@@ -1796,7 +1816,9 @@ v3_bip_step <- function(df, bip_corr, old24 = data.frame(pid = character(0), Con
   cand <- cand[v3_stop_free(cand$cand_seq), ]
   best <- cand %>%
     mutate(len_off = abs(nchar(cand_seq) - 658), n_N = nchar(gsub("[^N]", "", cand_seq))) %>%
-    group_by(pid) %>% arrange(-cand_reads, len_off, n_N, .by_group = TRUE) %>% slice_head(n = 1) %>% ungroup()
+    mutate(cand_cn = suppressWarnings(as.numeric(cand_contig))) %>%
+    # version 3.1 (16 Dec 2026): a full tie is broken by the lowest contig number, so a rerun gives the same barcode
+    group_by(pid) %>% arrange(-cand_reads, len_off, n_N, cand_cn, .by_group = TRUE) %>% slice_head(n = 1) %>% ungroup()
   if (nrow(best)) {
     replaced <- bind_rows(replaced, data.frame(
       pid = best$pid, old_contig = best$main_contig, new_contig = best$cand_contig,
@@ -1877,7 +1899,8 @@ v3_bold_upload <- function(pid, decision, run_variant) {
 v3_main_info <- function(primaries) {
   primaries %>% ungroup() %>%
     transmute(pid, main_contig = as.character(Contig_ID), main_reads = as.numeric(rep_count_primary),
-              main_o = v3_none(o_primary), main_f = v3_none(f_primary), main_seq = v3_clean(sequence)) %>%
+              main_o = v3_none(o_primary), main_f = v3_none(f_primary), main_seq = v3_clean(sequence),
+              main_otu = if ("otu_primary" %in% names(primaries)) as.character(otu_primary) else NA_character_) %>%
     distinct(pid, .keep_all = TRUE)
 }
 
@@ -1908,8 +1931,34 @@ v3_distances <- function(others) {
   bind_cols(others, d) %>% mutate(within_2pct = !is.na(comparable) & comparable & !is.na(pct) & pct <= 2)
 }
 
-# Per specimen summary of its other sequences
-v3_summary <- function(real, weak) {
+# Version 3.1 (quarter18): per specimen with a 5-49 read main, its strongest weak sequence (most reads; ties: lowest
+# contig number), whether it is the same family as the main (names after the 5% inference when an infer step is on)
+# and whether it holds the specimen (category 18): more than 2% away, not the same family, a quarter or more of the reads.
+v3_hold18 <- function(weak, main_info, steps) {
+  w <- weak %>% filter(main_reads < 50)
+  empty <- data.frame(pid = character(0), hold18 = logical(0), weak18_contig = character(0), weak18_share = numeric(0),
+                      weak18_kind = character(0), stringsAsFactors = FALSE)
+  if (nrow(w) == 0) return(empty)
+  w <- w %>% mutate(cn = suppressWarnings(as.numeric(Contig_ID))) %>% arrange(pid, desc(reads), cn) %>%
+    distinct(pid, .keep_all = TRUE)
+  mf <- w$main_f; sf <- v3_none(w$f_primary)
+  if (v3_has_infer(steps) && !is.null(main_info)) {
+    nm <- !w$within_2pct & mf == "None"
+    if (any(nm)) mf[nm] <- v3_infer_family(w$main_seq[nm], w$pid[nm], main_info)
+    ns <- !w$within_2pct & sf == "None"
+    if (any(ns)) sf[ns] <- v3_infer_family(v3_clean(w$sequence[ns]), w$pid[ns], main_info)
+  }
+  same <- mf != "None" & sf != "None" & mf == sf
+  share <- w$reads / w$main_reads
+  data.frame(pid = w$pid, hold18 = !w$within_2pct & !same & share >= 0.25, weak18_contig = w$Contig_ID,
+             weak18_share = round(share, 3),
+             weak18_kind = ifelse(w$within_2pct, "within 2%", ifelse(same, "same family", "other family or unnamed")),
+             stringsAsFactors = FALSE)
+}
+
+# Per specimen summary of its other sequences. main_info and steps are only needed for the version 3.1 steps
+# quarter18 (category 18) and split19 (categories 21, 22); without them the summary is as in version 3.0.
+v3_summary <- function(real, weak, main_info = NULL, steps = character(0)) {
   if (!"pass_far" %in% names(real))   # rule A as coded, if v3_rule_flags() was not run
     real <- real %>% mutate(pass_far = !within_2pct & same_family_named,
                             pass_reason = ifelse(pass_far, "same family", ""))
@@ -1935,7 +1984,12 @@ v3_summary <- function(real, weak) {
               weak_all_within_2pct = all(within_2pct),
               weak_other_family = any(other_family),        # label only
               .groups = "drop")
-  full_join(rs, ws, by = "pid")
+  out <- full_join(rs, ws, by = "pid")
+  if ("split19" %in% steps)   # riskiest reason first: other family under 10% > possible NUMT > same family
+    out <- out %>% mutate(cat19_kind = case_when(coalesce(real_far_minor_other, 0L) > 0 ~ 21,
+                                                 coalesce(real_far_numt, 0L) > 0 ~ 22, TRUE ~ 19))
+  if ("quarter18" %in% steps) out <- out %>% left_join(v3_hold18(weak, main_info, steps), by = "pid")
+  out
 }
 
 # Category from the primary sequence's reads and the summary (columns from v3_summary, plus main_reads).
@@ -1944,6 +1998,8 @@ v3_summary <- function(real, weak) {
 v3_assign <- function(df, rules = v3_rules()) {
   doc <- identical(rules, "documented")
   if (!"main_possible_numt" %in% names(df)) df$main_possible_numt <- FALSE   # set by bip_stop_codon_step (tranche 2)
+  if (!"hold18" %in% names(df)) df$hold18 <- FALSE          # version 3.1, from v3_summary(..., steps with quarter18)
+  if (!"cat19_kind" %in% names(df)) df$cat19_kind <- 19     # version 3.1, from v3_summary(..., steps with split19)
   df %>%
     mutate(n_real_secondaries = coalesce(as.integer(n_real_secondaries), 0L),
            n_weak_sequences = coalesce(as.integer(n_weak_sequences), 0L),
@@ -1952,6 +2008,8 @@ v3_assign <- function(df, rules = v3_rules()) {
            weak_all_within_2pct = coalesce(weak_all_within_2pct, TRUE),
            # 1b only: rule A (every far real secondary the same named mBRAVE family) -> 19 for a 50+ read main
            rule_a = !doc & !real_all_within_2pct & real_all_within_2pct_or_family,
+           hold18 = hold18 %in% TRUE,                                   # version 3.1
+           cat19_kind = coalesce(as.numeric(cat19_kind), 19),           # version 3.1
            category = case_when(
              main_reads < 5 ~ 14,
              # tranche 2: main still has a stop codon after BIP and no clean sequence could replace it
@@ -1965,16 +2023,17 @@ v3_assign <- function(df, rules = v3_rules()) {
              n_real_secondaries == 0 & main_reads >= 50 & main_reads <= 200 & weak_all_within_2pct ~ 5,
              n_real_secondaries == 0 & main_reads > 200 ~ 6,
              n_real_secondaries == 0 & main_reads >= 50 ~ 7,
+             !doc & n_real_secondaries == 0 & hold18 ~ 18,   # version 3.1 (quarter18)
              n_real_secondaries == 0 & weak_all_within_2pct ~ if (doc) 11 else 17,
              n_real_secondaries == 0 ~ if (doc) 12 else 17,   # 17 and 18 merged (2 Dec 2026): both PASS
              # real secondaries (5 or more reads)
              main_reads >= 50 & real_all_within_2pct ~ 8,
-             main_reads >= 50 & rule_a ~ 19,
+             main_reads >= 50 & rule_a ~ cat19_kind,   # 19, or 21 / 22 with split19 (version 3.1)
              main_reads > 200 ~ 9,
              main_reads >= 50 ~ 10,
              real_all_within_2pct & !doc ~ 11,
              TRUE ~ 12)) %>%
-    dplyr::select(-rule_a)
+    dplyr::select(-rule_a, -hold18, -cat19_kind)
 }
 
 v3_explanation <- c(
@@ -1995,9 +2054,11 @@ v3_explanation <- c(
   "15" = "Only non-arthropod sequences",
   "16" = "Control mosquito well",
   "17" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary",
-  "18" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads); at least one is more than 2% from the primary",
+  "18" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads), but the strongest is from a different family (or has no family name even after inference) and has a quarter or more of the primary's reads",
   "19" = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all judged not a second insect: the same mBRAVE family as the primary, or (release10) another family with under 10% of the reads, or (bip) a possible NUMT with a stop codon in every reading frame; see reason_19",
-  "20" = "Primary sequence 5 or more reads with a stop codon in every reading frame after BIP (possible NUMT), and no stop-free named secondary sequence with 5 or more reads to replace it")
+  "20" = "Primary sequence 5 or more reads with a stop codon in every reading frame after BIP (possible NUMT), and no stop-free named secondary sequence with 5 or more reads to replace it",
+  "21" = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all cleared; at least one is a different family (mBRAVE or inferred) with under 10% of the primary's reads; any others are the same family (within 15%) or possible NUMTs",
+  "22" = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all cleared; at least one has a stop codon in every reading frame after BIP (possible NUMT); any others are the same family (within 15%)")
 
 # Explanations for the chosen rule set: under "documented", 11 and 12 cover what 17/18 cover under "v3"
 v3_explanation_for <- function(rules = v3_rules()) {
@@ -2005,12 +2066,12 @@ v3_explanation_for <- function(rules = v3_rules()) {
   if (identical(rules, "documented")) {
     e["11"] <- "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary"
     e["12"] <- "Primary sequence 5 to 49 reads. At least one real secondary sequence (5 or more reads), or a weak one more than 2% from the primary"
-    e <- e[setdiff(names(e), c("17", "18", "19", "20"))]
+    e <- e[setdiff(names(e), c("17", "18", "19", "20", "21", "22"))]
   } else {   # rule A: 9/10 exclude what went to 19; 17 and 18 merged into 17
     e["9"]  <- "Primary sequence more than 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary and not passed by rule A (category 19)"
     e["10"] <- "Primary sequence 50 to 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary and not passed by rule A (category 19)"
-    e["17"] <- "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads)"
-    e <- e[setdiff(names(e), "18")]
+    e["17"] <- "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads); none from a different family (or unnamed) has a quarter or more of the primary's reads"
+    e["19"] <- "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all the same family as the primary (mBRAVE or inferred) and within 15% of it"
   }
   e
 }
@@ -2018,7 +2079,7 @@ v3_explanation_for <- function(rules = v3_rules()) {
 # Report card wording for the chosen rule set (19 exists only under "v3")
 v3_portal_for <- function(rules = v3_rules()) {
   p <- v3_portal
-  if (identical(rules, "documented")) p <- p[setdiff(names(p), c("19", "20"))]
+  if (identical(rules, "documented")) p <- p[setdiff(names(p), c("18", "19", "20", "21", "22"))]
   p
 }
 
@@ -2041,14 +2102,16 @@ v3_portal <- c(
   "15" = "Non-arthropod sequence only",
   "16" = "Control mosquito detected",
   "17" = "Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads",
-  "18" = "Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads",
-  "19" = "Multiple sequences present with one dominant (50 or more reads); the others are judged not to be a second insect",
-  "20" = "Possible NUMT: the sequence has a stop codon, further QC required")
+  "18" = "Multiple sequences present, further QC required",
+  "19" = "Other sequences present, same family as the dominant sequence (50 or more reads)",
+  "20" = "Possible NUMT: the sequence has a stop codon, further QC required",
+  "21" = "Other sequences present; a different family at under 10% of the dominant sequence's reads (50 or more reads)",
+  "22" = "Other sequences present; likely NUMT alongside the dominant sequence (50 or more reads)")
 
 # Decision as stored in the CSVs (YES is shown as PASS in the report and portal)
 v3_decision <- function(category) {
-  case_when(category %in% c(1:8, 17, 18, 19) ~ "YES",
-            category %in% c(9:12, 20) ~ "ON_HOLD",
+  case_when(category %in% c(1:8, 17, 19, 21, 22) ~ "YES",
+            category %in% c(9:12, 18, 20) ~ "ON_HOLD",   # 18 is ON_HOLD from version 3.1 (was merged into 17 in 3.0)
             category %in% 13:15 ~ "FAILED",
             category == 16 ~ "EXCLUDED",
             TRUE ~ "no_category")
@@ -2058,7 +2121,7 @@ v3_decision <- function(category) {
 v3_cat_colours <- c("1" = "#ffea78", "2" = "#f7db43", "3" = "#f5d422", "4" = "#FFD700", "5" = "#e8c400",
                     "6" = "#cfb002", "7" = "#b89b00", "8" = "#826e01", "9" = "#5e5ef7", "10" = "#3535f0",
                     "11" = "#0000FF", "12" = "#0202a8", "17" = "#b7dfa0", "18" = "#5fae5f",
-                    "19" = "#2e7d32", "20" = "#7b1fa2")
+                    "19" = "#2e7d32", "20" = "#7b1fa2", "21" = "#1b5e20", "22" = "#66bb6a")
 # ---- end of tranche 1 functions ----
 
 v3_bip_on <- v3_rules() == "v3" && "bip" %in% v3_steps()
@@ -2382,6 +2445,22 @@ cat(paste("Number of retained samples:", length(unique(qc_tsv_arthropod_primary$
 #                                     instead of 9/10; 8 stays "all within 2%". A 5-49 read main with such
 #                                     secondaries stays 12 (ON_HOLD).
 # Categories 1-10 are the same under both except that 1b moves rule-A specimens from 9/10 to 19; 11/12 differ for 5-49 read mains.
+#
+# Version 3.1 (agreed 16 Dec 2026; evidence deck "BIOSCAN QC v3 evidence", slides 25 and 43-58). Official steps:
+#   QC_STEPS=infer5,cap15,release10,release_inferred,bip,quarter18,split19
+#   cap15             a same-family far secondary clears the specimen only if comparable and no more than 15% different
+#                     (at 15-20% the closest named barcode is the same family only 47% of the time)
+#   release_inferred  the 10% release rule uses the family names after the 5% inference (was: mBRAVE names only)
+#   quarter18         5-49 read main, only weak (1-4 read) other sequences: if the strongest weak sequence (most reads,
+#                     ties: lowest contig number) is more than 2% from the main, not the same family (inferred names) and
+#                     has a quarter (25%) or more of the main's reads -> new category 18 (ON_HOLD); else 17 (PASS)
+#                     (photo check, 75 specimens: the main was the wrong family in 15 of 34 in that zone, 1 of 32 elsewhere)
+#   split19           category 19 split by what cleared the far secondaries (riskiest first): 21 = at least one other
+#                     family under 10% of the reads; 22 = at least one possible NUMT (and no other family); 19 = same
+#                     family only. All PASS.
+# Equal reads: the main is mBRAVE's primary; a replacement in the BIP step breaks a full tie by the lowest contig number,
+# so a rerun gives the same barcode. Chimera-labelled main sequences are kept (as in Feb 2026) and flagged in
+# qc_categories (main_chimera_label).
 v3_rules <- function() {
   r <- Sys.getenv("QC_RULES", "documented")
   if (!r %in% c("documented", "v3")) stop("QC_RULES must be 'documented' (tranche 1a) or 'v3' (tranche 1b), not '", r, "'")
@@ -2446,8 +2525,9 @@ v3_same_family_named <- function(f, main_f) {
 v3_steps <- function() {
   s <- trimws(strsplit(Sys.getenv("QC_STEPS", ""), ",")[[1]])
   s <- s[nzchar(s)]
-  bad <- setdiff(s, c("infer15", "infer5", "cap15", "release10", "parapred10", "bip"))
-  if (length(bad)) stop("unknown QC_STEPS: ", paste(bad, collapse = ", "), " (allowed: infer5, cap15, infer15, release10, bip)")
+  allowed <- c("infer15", "infer5", "cap15", "release10", "release_inferred", "parapred10", "bip", "quarter18", "split19")
+  bad <- setdiff(s, allowed)
+  if (length(bad)) stop("unknown QC_STEPS: ", paste(bad, collapse = ", "), " (allowed: ", paste(allowed, collapse = ", "), ")")
   s
 }
 # Steps split for the full rerun (6 Dec 2026): infer5 = inferred family names (closest named main within 5%),
@@ -2555,7 +2635,10 @@ v3_rule_flags <- function(real, main_info, steps = v3_steps(), fams = NULL) {
     o <- v3_none(real$o_primary); f <- v3_none(real$f_primary)
     # 6 Dec 2026 (Lyndall): the parasitoid/predator list is R&D, not part of the categories. The release rule applies
     # to every pair of named families; step "parapred10" (R&D option column only) re-applies the old exclusion.
-    release <- !same & f != "None" & real$main_f != "None" & f != real$main_f &
+    # version 3.1 (16 Dec 2026): with release_inferred, the family names after the 5% inference are used
+    rf <- if ("release_inferred" %in% steps) sec_f_used else f
+    rm <- if ("release_inferred" %in% steps) main_f_used else real$main_f
+    release <- !same & rf != "None" & rm != "None" & rf != rm &
       !is.na(real$reads / real$main_reads) & real$reads / real$main_reads < 0.10
     if ("parapred10" %in% steps) release <- release & !v3_is_parapred(f, real$main_f, o, real$main_o)
   }
@@ -2635,7 +2718,9 @@ v3_bip_step <- function(df, bip_corr, old24 = data.frame(pid = character(0), Con
   cand <- cand[v3_stop_free(cand$cand_seq), ]
   best <- cand %>%
     mutate(len_off = abs(nchar(cand_seq) - 658), n_N = nchar(gsub("[^N]", "", cand_seq))) %>%
-    group_by(pid) %>% arrange(-cand_reads, len_off, n_N, .by_group = TRUE) %>% slice_head(n = 1) %>% ungroup()
+    mutate(cand_cn = suppressWarnings(as.numeric(cand_contig))) %>%
+    # version 3.1 (16 Dec 2026): a full tie is broken by the lowest contig number, so a rerun gives the same barcode
+    group_by(pid) %>% arrange(-cand_reads, len_off, n_N, cand_cn, .by_group = TRUE) %>% slice_head(n = 1) %>% ungroup()
   if (nrow(best)) {
     replaced <- bind_rows(replaced, data.frame(
       pid = best$pid, old_contig = best$main_contig, new_contig = best$cand_contig,
@@ -2716,7 +2801,8 @@ v3_bold_upload <- function(pid, decision, run_variant) {
 v3_main_info <- function(primaries) {
   primaries %>% ungroup() %>%
     transmute(pid, main_contig = as.character(Contig_ID), main_reads = as.numeric(rep_count_primary),
-              main_o = v3_none(o_primary), main_f = v3_none(f_primary), main_seq = v3_clean(sequence)) %>%
+              main_o = v3_none(o_primary), main_f = v3_none(f_primary), main_seq = v3_clean(sequence),
+              main_otu = if ("otu_primary" %in% names(primaries)) as.character(otu_primary) else NA_character_) %>%
     distinct(pid, .keep_all = TRUE)
 }
 
@@ -2747,8 +2833,34 @@ v3_distances <- function(others) {
   bind_cols(others, d) %>% mutate(within_2pct = !is.na(comparable) & comparable & !is.na(pct) & pct <= 2)
 }
 
-# Per specimen summary of its other sequences
-v3_summary <- function(real, weak) {
+# Version 3.1 (quarter18): per specimen with a 5-49 read main, its strongest weak sequence (most reads; ties: lowest
+# contig number), whether it is the same family as the main (names after the 5% inference when an infer step is on)
+# and whether it holds the specimen (category 18): more than 2% away, not the same family, a quarter or more of the reads.
+v3_hold18 <- function(weak, main_info, steps) {
+  w <- weak %>% filter(main_reads < 50)
+  empty <- data.frame(pid = character(0), hold18 = logical(0), weak18_contig = character(0), weak18_share = numeric(0),
+                      weak18_kind = character(0), stringsAsFactors = FALSE)
+  if (nrow(w) == 0) return(empty)
+  w <- w %>% mutate(cn = suppressWarnings(as.numeric(Contig_ID))) %>% arrange(pid, desc(reads), cn) %>%
+    distinct(pid, .keep_all = TRUE)
+  mf <- w$main_f; sf <- v3_none(w$f_primary)
+  if (v3_has_infer(steps) && !is.null(main_info)) {
+    nm <- !w$within_2pct & mf == "None"
+    if (any(nm)) mf[nm] <- v3_infer_family(w$main_seq[nm], w$pid[nm], main_info)
+    ns <- !w$within_2pct & sf == "None"
+    if (any(ns)) sf[ns] <- v3_infer_family(v3_clean(w$sequence[ns]), w$pid[ns], main_info)
+  }
+  same <- mf != "None" & sf != "None" & mf == sf
+  share <- w$reads / w$main_reads
+  data.frame(pid = w$pid, hold18 = !w$within_2pct & !same & share >= 0.25, weak18_contig = w$Contig_ID,
+             weak18_share = round(share, 3),
+             weak18_kind = ifelse(w$within_2pct, "within 2%", ifelse(same, "same family", "other family or unnamed")),
+             stringsAsFactors = FALSE)
+}
+
+# Per specimen summary of its other sequences. main_info and steps are only needed for the version 3.1 steps
+# quarter18 (category 18) and split19 (categories 21, 22); without them the summary is as in version 3.0.
+v3_summary <- function(real, weak, main_info = NULL, steps = character(0)) {
   if (!"pass_far" %in% names(real))   # rule A as coded, if v3_rule_flags() was not run
     real <- real %>% mutate(pass_far = !within_2pct & same_family_named,
                             pass_reason = ifelse(pass_far, "same family", ""))
@@ -2774,7 +2886,12 @@ v3_summary <- function(real, weak) {
               weak_all_within_2pct = all(within_2pct),
               weak_other_family = any(other_family),        # label only
               .groups = "drop")
-  full_join(rs, ws, by = "pid")
+  out <- full_join(rs, ws, by = "pid")
+  if ("split19" %in% steps)   # riskiest reason first: other family under 10% > possible NUMT > same family
+    out <- out %>% mutate(cat19_kind = case_when(coalesce(real_far_minor_other, 0L) > 0 ~ 21,
+                                                 coalesce(real_far_numt, 0L) > 0 ~ 22, TRUE ~ 19))
+  if ("quarter18" %in% steps) out <- out %>% left_join(v3_hold18(weak, main_info, steps), by = "pid")
+  out
 }
 
 # Category from the primary sequence's reads and the summary (columns from v3_summary, plus main_reads).
@@ -2783,6 +2900,8 @@ v3_summary <- function(real, weak) {
 v3_assign <- function(df, rules = v3_rules()) {
   doc <- identical(rules, "documented")
   if (!"main_possible_numt" %in% names(df)) df$main_possible_numt <- FALSE   # set by bip_stop_codon_step (tranche 2)
+  if (!"hold18" %in% names(df)) df$hold18 <- FALSE          # version 3.1, from v3_summary(..., steps with quarter18)
+  if (!"cat19_kind" %in% names(df)) df$cat19_kind <- 19     # version 3.1, from v3_summary(..., steps with split19)
   df %>%
     mutate(n_real_secondaries = coalesce(as.integer(n_real_secondaries), 0L),
            n_weak_sequences = coalesce(as.integer(n_weak_sequences), 0L),
@@ -2791,6 +2910,8 @@ v3_assign <- function(df, rules = v3_rules()) {
            weak_all_within_2pct = coalesce(weak_all_within_2pct, TRUE),
            # 1b only: rule A (every far real secondary the same named mBRAVE family) -> 19 for a 50+ read main
            rule_a = !doc & !real_all_within_2pct & real_all_within_2pct_or_family,
+           hold18 = hold18 %in% TRUE,                                   # version 3.1
+           cat19_kind = coalesce(as.numeric(cat19_kind), 19),           # version 3.1
            category = case_when(
              main_reads < 5 ~ 14,
              # tranche 2: main still has a stop codon after BIP and no clean sequence could replace it
@@ -2804,16 +2925,17 @@ v3_assign <- function(df, rules = v3_rules()) {
              n_real_secondaries == 0 & main_reads >= 50 & main_reads <= 200 & weak_all_within_2pct ~ 5,
              n_real_secondaries == 0 & main_reads > 200 ~ 6,
              n_real_secondaries == 0 & main_reads >= 50 ~ 7,
+             !doc & n_real_secondaries == 0 & hold18 ~ 18,   # version 3.1 (quarter18)
              n_real_secondaries == 0 & weak_all_within_2pct ~ if (doc) 11 else 17,
              n_real_secondaries == 0 ~ if (doc) 12 else 17,   # 17 and 18 merged (2 Dec 2026): both PASS
              # real secondaries (5 or more reads)
              main_reads >= 50 & real_all_within_2pct ~ 8,
-             main_reads >= 50 & rule_a ~ 19,
+             main_reads >= 50 & rule_a ~ cat19_kind,   # 19, or 21 / 22 with split19 (version 3.1)
              main_reads > 200 ~ 9,
              main_reads >= 50 ~ 10,
              real_all_within_2pct & !doc ~ 11,
              TRUE ~ 12)) %>%
-    dplyr::select(-rule_a)
+    dplyr::select(-rule_a, -hold18, -cat19_kind)
 }
 
 v3_explanation <- c(
@@ -2834,9 +2956,11 @@ v3_explanation <- c(
   "15" = "Only non-arthropod sequences",
   "16" = "Control mosquito well",
   "17" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary",
-  "18" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads); at least one is more than 2% from the primary",
+  "18" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads), but the strongest is from a different family (or has no family name even after inference) and has a quarter or more of the primary's reads",
   "19" = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all judged not a second insect: the same mBRAVE family as the primary, or (release10) another family with under 10% of the reads, or (bip) a possible NUMT with a stop codon in every reading frame; see reason_19",
-  "20" = "Primary sequence 5 or more reads with a stop codon in every reading frame after BIP (possible NUMT), and no stop-free named secondary sequence with 5 or more reads to replace it")
+  "20" = "Primary sequence 5 or more reads with a stop codon in every reading frame after BIP (possible NUMT), and no stop-free named secondary sequence with 5 or more reads to replace it",
+  "21" = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all cleared; at least one is a different family (mBRAVE or inferred) with under 10% of the primary's reads; any others are the same family (within 15%) or possible NUMTs",
+  "22" = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all cleared; at least one has a stop codon in every reading frame after BIP (possible NUMT); any others are the same family (within 15%)")
 
 # Explanations for the chosen rule set: under "documented", 11 and 12 cover what 17/18 cover under "v3"
 v3_explanation_for <- function(rules = v3_rules()) {
@@ -2844,12 +2968,12 @@ v3_explanation_for <- function(rules = v3_rules()) {
   if (identical(rules, "documented")) {
     e["11"] <- "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary"
     e["12"] <- "Primary sequence 5 to 49 reads. At least one real secondary sequence (5 or more reads), or a weak one more than 2% from the primary"
-    e <- e[setdiff(names(e), c("17", "18", "19", "20"))]
+    e <- e[setdiff(names(e), c("17", "18", "19", "20", "21", "22"))]
   } else {   # rule A: 9/10 exclude what went to 19; 17 and 18 merged into 17
     e["9"]  <- "Primary sequence more than 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary and not passed by rule A (category 19)"
     e["10"] <- "Primary sequence 50 to 200 reads. At least one real secondary sequence (5 or more reads) more than 2% from the primary and not passed by rule A (category 19)"
-    e["17"] <- "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads)"
-    e <- e[setdiff(names(e), "18")]
+    e["17"] <- "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads); none from a different family (or unnamed) has a quarter or more of the primary's reads"
+    e["19"] <- "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all the same family as the primary (mBRAVE or inferred) and within 15% of it"
   }
   e
 }
@@ -2857,7 +2981,7 @@ v3_explanation_for <- function(rules = v3_rules()) {
 # Report card wording for the chosen rule set (19 exists only under "v3")
 v3_portal_for <- function(rules = v3_rules()) {
   p <- v3_portal
-  if (identical(rules, "documented")) p <- p[setdiff(names(p), c("19", "20"))]
+  if (identical(rules, "documented")) p <- p[setdiff(names(p), c("18", "19", "20", "21", "22"))]
   p
 }
 
@@ -2880,14 +3004,16 @@ v3_portal <- c(
   "15" = "Non-arthropod sequence only",
   "16" = "Control mosquito detected",
   "17" = "Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads",
-  "18" = "Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads",
-  "19" = "Multiple sequences present with one dominant (50 or more reads); the others are judged not to be a second insect",
-  "20" = "Possible NUMT: the sequence has a stop codon, further QC required")
+  "18" = "Multiple sequences present, further QC required",
+  "19" = "Other sequences present, same family as the dominant sequence (50 or more reads)",
+  "20" = "Possible NUMT: the sequence has a stop codon, further QC required",
+  "21" = "Other sequences present; a different family at under 10% of the dominant sequence's reads (50 or more reads)",
+  "22" = "Other sequences present; likely NUMT alongside the dominant sequence (50 or more reads)")
 
 # Decision as stored in the CSVs (YES is shown as PASS in the report and portal)
 v3_decision <- function(category) {
-  case_when(category %in% c(1:8, 17, 18, 19) ~ "YES",
-            category %in% c(9:12, 20) ~ "ON_HOLD",
+  case_when(category %in% c(1:8, 17, 19, 21, 22) ~ "YES",
+            category %in% c(9:12, 18, 20) ~ "ON_HOLD",   # 18 is ON_HOLD from version 3.1 (was merged into 17 in 3.0)
             category %in% 13:15 ~ "FAILED",
             category == 16 ~ "EXCLUDED",
             TRUE ~ "no_category")
@@ -2897,14 +3023,14 @@ v3_decision <- function(category) {
 v3_cat_colours <- c("1" = "#ffea78", "2" = "#f7db43", "3" = "#f5d422", "4" = "#FFD700", "5" = "#e8c400",
                     "6" = "#cfb002", "7" = "#b89b00", "8" = "#826e01", "9" = "#5e5ef7", "10" = "#3535f0",
                     "11" = "#0000FF", "12" = "#0202a8", "17" = "#b7dfa0", "18" = "#5fae5f",
-                    "19" = "#2e7d32", "20" = "#7b1fa2")
+                    "19" = "#2e7d32", "20" = "#7b1fa2", "21" = "#1b5e20", "22" = "#66bb6a")
 # ---- end of tranche 1 functions ----
 
 v3_main <- v3_main_info(qc_tsv_arthropod_primary)
 v3_real0 <- v3_distances(v3_others(all_arthropod_sequences, v3_main))   # version 3.0, full rerun: reused below
 v3_real <- v3_rule_flags(v3_real0, v3_main, if (v3_rules() == "v3") v3_steps() else character(0))
 v3_weak <- v3_distances(v3_others(weak_sequences, v3_main))
-v3_sum <- v3_summary(v3_real, v3_weak)
+v3_sum <- v3_summary(v3_real, v3_weak, v3_main, if (v3_rules() == "v3") v3_steps() else character(0))   # version 3.1: main_info/steps for 18, 21, 22
 v3_cols <- setdiff(names(v3_sum), "pid")
 qc_tsv_arthropod_primary <- qc_tsv_arthropod_primary %>% ungroup() %>%
   dplyr::select(-any_of(c(v3_cols, "category", "category_explanation", "category_decision"))) %>%
@@ -3196,13 +3322,15 @@ v3_categories <- v3_categories %>%
               dplyr::select(pid, any_of(c(names(v3_option_sets), "released_by", "held_by", "cap15_would_hold",
                                           "mbrave_main_contig", "t1_main_contig", "released_parapred",
                                           "reason_19", "real_far_same_family", "real_far_minor_other", "real_far_numt",
-                                          "real_far_released_parapred"))) %>%
-              distinct(pid, .keep_all = TRUE), by = "pid")
+                                          "real_far_released_parapred", "weak18_contig", "weak18_share", "weak18_kind"))) %>%
+              distinct(pid, .keep_all = TRUE), by = "pid") %>%
+  # version 3.1 (16 Dec 2026): mBRAVE's chimera label on the main sequence, kept as a flag (the main is not changed)
+  mutate(main_chimera_label = pid %in% v3_main$pid[grepl("chimera", v3_main$main_otu)])
 v3_bu_all <- v3_bold_upload(v3_categories$pid, v3_categories$category_decision, v3_categories$run_variant)
 v3_categories$bold_upload <- v3_bu_all$bold_upload
 v3_categories$bold_reason <- v3_bu_all$bold_reason
 write.csv(v3_categories, file = paste0(output_path, "qc_categories_", batch_no, ".csv"), row.names = FALSE)
-cat("Specimens without a category 1-12 or 17-20:\n")
+cat("Specimens without a category 1-12 or 17-22:\n")
 v3_fail_tab <- v3_failed %>% count(category, category_decision, reason)
 for (i in seq_len(nrow(v3_fail_tab))) {
   cat(paste0("  ", ifelse(is.na(v3_fail_tab$category[i]), "none", v3_fail_tab$category[i]), "  ",

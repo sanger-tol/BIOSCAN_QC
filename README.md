@@ -1,5 +1,5 @@
 # BIOSCAN QC
-### Version 3.0 (release candidate, branch `tranche1-fixes`). See CHANGELOG.md
+### Version 3.1 (release candidate, branch `tranche1-fixes`). See CHANGELOG.md
 
 Last release: Version 1.0 [November 2024]
 <br><br>
@@ -7,6 +7,16 @@ This Rmarkdown script generates a BIOSCAN QC report and filters one consensus se
 <p align="center">
   <img src="./2024Sep_QC2.png" alt="QC Report"/>
 </p>
+
+## What is new in version 3.1 (agreed 16 December 2026)
+- **Category 18 (ON_HOLD)**: a 5–49 read main sequence whose strongest weak sequence (1–4 reads) is from a different family, or has no family name even after inference, and has a quarter (25%) or more of the main's reads. Otherwise such wells stay 17 (PASS).
+- **Category 19 split by the evidence that cleared the other sequences** (all PASS): 19 = same family only; 21 = at least one different family under 10% of the main's reads; 22 = at least one possible NUMT (stop codons that could not be fixed). A well with more than one reason goes under the riskiest (21, then 22, then 19).
+- **15% cap**: a same-family sequence more than 15% from the main (or too short to compare) no longer clears the well (it is held in 9 or 10).
+- **Inferred family names in every rule**, including the 10% release rule (was mBRAVE names only).
+- **Equal reads**: the main is mBRAVE's primary; a replacement in the BIP step breaks a full tie by the lowest contig number, so a rerun gives the same barcode.
+- **Chimera label**: a main sequence that mBRAVE labels as a chimera is kept (as in February 2026) and flagged (`main_chimera_label` in `qc_categories`).
+- Category 11 is unchanged (ON_HOLD); moving it to PASS is to be considered.
+- Evidence for every rule: the "BIOSCAN QC v3 evidence" slide deck (photo checks, calibration of the 5% inference and of the 15% cap, BLAST of chimera-labelled sequences).
 
 ## What is new in version 3.0
 - Every specimen gets a category, including FAILED (13–15) and EXCLUDED (16) wells, with the reason recorded.
@@ -42,7 +52,7 @@ The settings the script reads from the environment (set by `job_v3_array.sh`):
 | --- | --- |
 | `batch_path`, `output_path`, `batch_no` | input folder, output folder and batch name |
 | `QC_RULES` | `v3` (version 3.0 categories) or `documented` (the categories as in version 1.0, for comparison) |
-| `QC_STEPS` | `infer5,release10,bip` for version 3.0 (see Glossary) |
+| `QC_STEPS` | `infer5,cap15,release10,release_inferred,bip,quarter18,split19` for version 3.1 (the default in `job_v3_array.sh`; version 3.0 was `infer5,release10,bip`; see Glossary) |
 | `BIP_CORRECTIONS_DIR` | folder with the BIP corrections for the batch |
 | `V3_TOOLS` | folder with `flag_for_images.py` and `generate_plates.py` (image flags and viewers) |
 
@@ -73,7 +83,8 @@ Rscript tranche1/test_plates_v3.R
 <b>Run variant (`run_variant`)</b>: the suffix removed from the label: `rpt` (repeat), `SDC`, or a test run such as `batch39_50nL`, `15cycles`. Test runs are QC'd but not sent to BOLD.  <br><br>
 
 ### Sequences in a well
-<b>Primary sequence (main sequence)</b>: the sequence in a well with the highest read count and highest similarity score; after the QC steps, the sequence that represents the specimen.  <br><br>
+<b>Primary sequence (main sequence)</b>: the sequence mBRAVE reports as the primary for the well, usually the one with the most reads; after the QC steps, the sequence that represents the specimen. The QC replaces it when it is not an arthropod (strongest arthropod sequence), has no taxonomy (most similar arthropod sequence with 5+ reads, step 2.4), has stop codons that could not be fixed (stop-free named sequence with the most reads, same family; full ties by the lowest contig number) or is the control mosquito.  <br><br>
+<b>Read share</b>: a sequence's reads divided by the main sequence's reads (a quarter = 25%). mBRAVE counts at most 250 reads per sequence and 2,500 per well.  <br><br>
 <b>Secondary sequence</b>: any sequence detected in a well other than the primary sequence.  <br><br>
 <b>Read count</b>: the number of reads supporting a sequence in a well.  <br><br>
 <b>Real secondary</b>: a secondary sequence with 5 or more reads. Only real secondaries can put a specimen ON_HOLD.  <br><br>
@@ -85,12 +96,15 @@ Rscript tranche1/test_plates_v3.R
 <b>Consensus sequence</b>: a single sequence per sample chosen through the QC process; usually the primary sequence, though sometimes a secondary sequence is selected.  <br><br>
 <b>Similarity score</b>: a metric indicating how closely a sequence matches reference sequences in the database.  <br><br>
 
-### Rules that judge a far secondary (category 19)
+### Rules that judge a far secondary (categories 19, 21, 22)
 <b>Rule A (same family)</b>: a far secondary that has the same mBRAVE family name as the primary sequence (both named) is not counted as a second insect.  <br><br>
-<b>Inferred family name (step `infer5`)</b>: if the primary or a far secondary has no mBRAVE family name, the family of the closest named main sequence in the batch is used when it is within 5% (right in 99.9–100% of tested cases). Used for rule A only; recorded in `main_f_used` and `sec_f_used`.  <br><br>
-<b>Release rule (step `release10`)</b>: a far secondary of another named family with under 10% of the primary's reads is not counted as a second insect (image checks of whole specimens with such a secondary: a second insect in 4 of 109 judgeable photos, against 2 of 50 at 10-25%, 6 of 48 at 25-50% and 15 of 49 at 50% or more; the main sequence's family matched the insect in 115 of 116; Figure 5). Both family names must come from mBRAVE.  <br><br>
+<b>Inferred family name (step `infer5`)</b>: if the primary or a far secondary has no mBRAVE family name, the family of the closest named main sequence in the batch is used when it is within 5% (right in 99.9–100% of tested cases). Version 3.1: used in every rule (rule A, the release rule and category 18). Checked on the full rerun: the closest named main is the same family in 99.94% of 15,975 cases within 5%; only the family is inferred, never genus or species. Recorded in `main_f_used` and `sec_f_used`.  <br><br>
+<b>15% cap (step `cap15`)</b>: version 3.1: a same-family far secondary clears the specimen only if it can be compared and is no more than 15% from the primary. At 15–20% the closest named barcode is the same family only 47% of the time, beyond 20% 16%.  <br><br>
+<b>Release rule (step `release10`)</b>: a far secondary of another named family with under 10% of the primary's reads is not counted as a second insect (image checks of whole specimens with such a secondary: a second insect in 4 of 109 judgeable photos, against 2 of 50 at 10-25%, 6 of 48 at 25-50% and 15 of 49 at 50% or more; the main sequence's family matched the insect in 115 of 116; Figure 5). Version 3.0 used mBRAVE names only; version 3.1 uses the inferred names as well (step `release_inferred`).  <br><br>
 <b>Possible NUMT</b>: a sequence with a stop codon in every reading frame (invertebrate mitochondrial code), so probably a nuclear copy of the mitochondrial gene rather than a second insect. A far secondary that is a possible NUMT after BIP is not counted (step `bip`).  <br><br>
-<b>`reason_19`</b>: which of these rules passed the far secondaries of a category 19 specimen ("same family", "minor other family", "possible NUMT").  <br><br>
+<b>`reason_19`</b>: which of these rules passed the far secondaries of a category 19, 21 or 22 specimen ("same family", "minor other family", "possible NUMT"). Version 3.1 (step `split19`): any "minor other family" -> 21; else any "possible NUMT" -> 22; else 19.  <br><br>
+<b>Category 18 (step `quarter18`)</b>: version 3.1: for a 5–49 read main with only weak other sequences, the strongest weak sequence (most reads; ties: lowest contig) holds the specimen if it is more than 2% away, not the same family (inferred names) and has 25% or more of the main's reads (photo check of 75 specimens: the main was the wrong family in 15 of 34 in that zone, 1 of 32 elsewhere). Recorded in `weak18_contig`, `weak18_share`, `weak18_kind`.  <br><br>
+<b>`main_chimera_label`</b>: version 3.1: TRUE when mBRAVE labels the main sequence a chimera. The main is kept: 588 of 868 such mains in the full rerun are 99%+ identical to another specimen's barcode, and BLAST of 12 examples found clean full-length matches to one species for 6, and no clear chimera.  <br><br>
 
 ### BIP and stop codons
 <b>BIP</b>: a tool (version 1.1.0) that corrects small insertions and deletions in a barcode against a reference set, removing false stop codons. Used for sequences with 5 or more reads that have a stop codon in every frame; a correction with more than 3 internal edits is not used.  <br><br>
@@ -261,31 +275,34 @@ All corrections and replacements are listed in `bip_corrections_<batch>.csv` and
 
 | Category | Result | Reads (main sequence) | What it means | Report card description |
 | --- | --- | --- | --- | --- |
-| <b>1</b> | PASS | > 200 | Only one sequence; no other sequence at all, including weak ones | A single sequence present (>200 reads) |
-| <b>2</b> | PASS | 50 - 200 | Only one sequence; no other sequence at all, including weak ones | A single sequence present (50 - 200 reads) |
-| <b>3</b> | PASS | 5 - 49 | Only one sequence; no other sequence at all, including weak ones | A single sequence present (5 - 49 reads) |
-| <b>4</b> | PASS | > 200 | Other sequences all weak (under 5 reads) and within 2% of the main sequence | Multiple sequences present with one dominant (>200 reads); other sequences are supported by fewer than 5 reads |
-| <b>5</b> | PASS | 50 - 200 | Other sequences all weak and within 2% | Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by fewer than 5 reads |
-| <b>6</b> | PASS | > 200 | Other sequences all weak; at least one more than 2% away | Multiple sequences present with one dominant (>200 reads); other sequences are supported by fewer than 5 reads |
-| <b>7</b> | PASS | 50 - 200 | Other sequences all weak; at least one more than 2% away | Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by fewer than 5 reads |
-| <b>8</b> | PASS | 50 or more | Real secondaries (5 or more reads) all within 2% of the main sequence | Multiple sequences present but all differ by 2% or less; one sequence is dominant (50 or more reads) |
-| <b>17</b> | PASS | 5 - 49 | Other sequences all weak (under 5 reads) | Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads |
-| <b>19</b> | PASS | 50 or more | Far secondaries all judged not a second insect: same family (rule A), another family under 10% of the reads (release rule), or a possible NUMT; see `reason_19` | Multiple sequences present with one dominant (50 or more reads); the others are judged not to be a second insect |
-| <b>9</b> | ON_HOLD | > 200 | At least one far secondary not passed by the rules for category 19 | Multiple sequences present, further QC required |
-| <b>10</b> | ON_HOLD | 50 - 200 | At least one far secondary not passed by the rules for category 19 | Multiple sequences present, further QC required |
-| <b>11</b> | ON_HOLD | 5 - 49 | Real secondaries all within 2% of the main sequence | Multiple sequences present, further QC required |
-| <b>12</b> | ON_HOLD | 5 - 49 | At least one far secondary | Multiple sequences present, further QC required |
-| <b>20</b> | ON_HOLD | 5 or more | Main sequence still has a stop codon in every frame after BIP, and no clean same-family sequence could replace it | Possible NUMT: the sequence has a stop codon, further QC required |
-| <b>13</b> | FAILED | 0 | No sequence obtained | No sequence obtained |
-| <b>14</b> | FAILED | 1 - 4 | Arthropod sequence with fewer than 5 reads | Insufficient reads: arthropod sequence supported by fewer than 5 reads |
-| <b>15</b> | FAILED | any | Only non-arthropod sequences (e.g. Bovidae, human, Wolbachia, nematodes) | Non-arthropod sequence only |
-| <b>16</b> | EXCLUDED | any | Control mosquito well (step 2.6) | Control mosquito detected |
+| <b>1</b> | PASS | > 200 | Only one sequence in the well. There is no other sequence, not even one with 1–4 reads. | A single sequence present (>200 reads) |
+| <b>2</b> | PASS | 50 - 200 | Only one sequence in the well. | A single sequence present (50 - 200 reads) |
+| <b>3</b> | PASS | 5 - 49 | Only one sequence in the well. | A single sequence present (5 - 49 reads) |
+| <b>4</b> | PASS | > 200 | Every other sequence has only 1–4 reads, and all are within 2% of the main. | Multiple sequences present with one dominant (>200 reads); other sequences are supported by fewer than 5 reads |
+| <b>5</b> | PASS | 50 - 200 | As category 4. | Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by fewer than 5 reads |
+| <b>6</b> | PASS | > 200 | Every other sequence has only 1–4 reads, and at least one is more than 2% different from the main. Sequences this weak cannot hold the specimen. | Multiple sequences present with one dominant (>200 reads); other sequences are supported by fewer than 5 reads |
+| <b>7</b> | PASS | 50 - 200 | As category 6. | Multiple sequences present with one dominant (50 - 200 reads); other sequences are supported by fewer than 5 reads |
+| <b>8</b> | PASS | 50 or more | Other sequences with 5 or more reads, but all within 2% of the main. | Multiple sequences present but all differ by 2% or less; one sequence is dominant (50 or more reads) |
+| <b>17</b> | PASS | 5 - 49 | Every other sequence has only 1–4 reads. The strongest of them is within 2% of the main, the same family (mBRAVE or inferred family), or has a read share under a quarter (fewer than 25% of the main's reads). | Multiple sequences present with one dominant (5 - 49 reads); other sequences are supported by fewer than 5 reads |
+| <b>19</b> | PASS | 50 or more | Other sequences with 5 or more reads that are more than 2% different from the main, but all are the same family as the main (mBRAVE or inferred family) and no more than 15% different from it. | Other sequences present, same family as the dominant sequence (50 or more reads) |
+| <b>21</b> | PASS | 50 or more | As category 19, but at least one of those sequences is from a different family (mBRAVE or inferred family) and has fewer than 10% of the main's reads. Any others are the same family (no more than 15% different), or have stop codons that could not be fixed (likely NUMTs). | Other sequences present; a different family at under 10% of the dominant sequence's reads (50 or more reads) |
+| <b>22</b> | PASS | 50 or more | As category 19, but at least one of those sequences has stop codons that could not be fixed by BIP correction (likely NUMT). Any others are the same family (no more than 15% different). | Other sequences present; likely NUMT alongside the dominant sequence (50 or more reads) |
+| <b>9</b> | ON_HOLD | > 200 | At least one other sequence with 5 or more reads is more than 2% different from the main and is not cleared as in categories 19, 21 or 22: for example a different family with 10% or more of the main's reads, a same-family sequence more than 15% different from the main, or a sequence with no family name even after inference. | Multiple sequences present, further QC required |
+| <b>10</b> | ON_HOLD | 50 - 200 | As category 9. | Multiple sequences present, further QC required |
+| <b>11</b> | ON_HOLD | 5 - 49 | Other sequences with 5 or more reads, but all within 2% of the main. | Multiple sequences present, further QC required |
+| <b>12</b> | ON_HOLD | 5 - 49 | At least one other sequence with 5 or more reads is more than 2% different from the main. The checks of categories 19, 21 and 22 apply only from 50 reads. | Multiple sequences present, further QC required |
+| <b>18</b> | ON_HOLD | 5 - 49 | Every other sequence has only 1–4 reads, but the strongest of them is more than 2% from the main, from a different family (mBRAVE or inferred) or has no family name even after inference, and has a read share of a quarter or more (25% or more of the main's reads). Photo checks showed the main is often not the insect in the well here. | Multiple sequences present, further QC required |
+| <b>20</b> | ON_HOLD | 5 or more | The main sequence has stop codons that could not be fixed by BIP correction (likely NUMT), and no stop-free sequence of the same family with 5 or more reads could replace it. | Possible NUMT: the sequence has a stop codon, further QC required |
+| <b>13</b> | FAILED | 0 | No reads. | No sequence obtained |
+| <b>14</b> | FAILED | 1 - 4 | Only arthropod sequences with 1–4 reads: too few reads to trust. | Insufficient reads: arthropod sequence supported by fewer than 5 reads |
+| <b>15</b> | FAILED | any | Only non-arthropod sequences (for example cow, human, Wolbachia, nematodes). | Non-arthropod sequence only |
+| <b>16</b> | EXCLUDED | any | The control mosquito with 5 or more reads, and no other arthropod sequence with 5 or more reads. | Control mosquito detected |
 
-<b>Table 1.</b> QC categories, results and report card descriptions (version 3.0), grouped by result: PASS, ON_HOLD, FAILED, EXCLUDED. The numbers are kept as before so outputs stay comparable across versions; category 18 is not used (merged into 17).
+<b>Table 1.</b> QC categories, results and report card descriptions (version 3.1), grouped by result: PASS, ON_HOLD, FAILED, EXCLUDED. The numbers are kept as before so outputs stay comparable across versions; 17-22 were added in versions 3.0 and 3.1. Inferred family = mBRAVE's family name or, when mBRAVE gives none, the family of the closest named main sequence in the batch within 5%; read share = reads / main sequence reads.
 
 - A sequence needs **5 or more reads** to count (real). Sequences with **fewer than 5 reads** are weak (categories 4 to 7 and 17). Secondary sequences average 4.8 reads across batches, so fewer than 5 reads is within background contamination.
 - **Far secondary** = a real secondary more than 2% from the main sequence (see Glossary).
-- Categories 9 to 12 and 20 are **ON_HOLD** on the portal: the specimen has a usable sequence that needs checking before upload.
+- Categories 9 to 12, 18 and 20 are **ON_HOLD** on the portal: the specimen has a usable sequence that needs checking before upload.
 - Categories 13 to 16 are written by the script with the reason (`qc_categories_<batch>.csv`).
 - PASS specimens on internal and BGE plates, controls and test runs are not sent to BOLD (`bold_upload`).
 
