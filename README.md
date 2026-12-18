@@ -302,7 +302,7 @@ All corrections and replacements are listed in `bip_corrections_<batch>.csv` and
 | <b>13</b> | FAILED | 0 | No reads. | No sequence obtained |
 | <b>14</b> | FAILED | 1 - 4 | Only arthropod sequences with 1–4 reads: too few reads to trust. | Insufficient reads: arthropod sequence supported by fewer than 5 reads |
 | <b>15</b> | FAILED | any | Only non-arthropod sequences (for example cow, human, Wolbachia, nematodes). | Non-arthropod sequence only |
-| <b>16</b> | EXCLUDED | any | The control mosquito (spiked specimen) with 200 or more reads, whatever else is in the well; or with 5 or more reads and no other arthropod sequence with 5 or more reads. | Control mosquito detected |
+| <b>16</b> | EXCLUDED | any | Control mosquito reads ≥ 200; or ≥ 5 control mosquito reads and no other arthropod sequence with ≥ 5 reads. Where control mosquito reads are < 200, the mosquito sequences are removed and the other insect is categorised as usual. | Control mosquito detected |
 
 <b>Table 1.</b> QC categories, results and report card descriptions (version 3.1), grouped by result: PASS, ON_HOLD, FAILED, EXCLUDED. The numbers are kept as before so outputs stay comparable across versions; 17-22 were added in versions 3.0 and 3.1. Inferred family = mBRAVE's family name or, when mBRAVE gives none, the family of the closest named main sequence in the batch within 5%; read share = reads / main sequence reads.
 
