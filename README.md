@@ -1,5 +1,5 @@
 # BIOSCAN QC
-### Version 3.1 (release candidate, branch `tranche1-fixes`). See CHANGELOG.md
+### Version 3.2 (release candidate, branch `tranche1-fixes`). See CHANGELOG.md
 
 Last release: Version 1.0 [November 2024]
 <br><br>
@@ -7,6 +7,12 @@ This Rmarkdown script generates a BIOSCAN QC report and filters one consensus se
 <p align="center">
   <img src="./2024Sep_QC2.png" alt="QC Report"/>
 </p>
+
+## What is new in version 3.2 (agreed 17 December 2026)
+- **The control mosquito is a spiked specimen and never passes.** A well with **200 or more control mosquito reads** is EXCLUDED (category 16) as a whole, even if another insect's DNA is in it. Below 200 reads the mosquito sequences are removed and the other insect is categorised as usual, as before.
+- **Control mosquito recognised more widely**: BIN BOLD:AAA3436, or the mBRAVE name *Anopheles gambiae* (s.s. or s.l.), or a Culicidae sequence 99% or more identical to the control, or an *Anopheles* sequence 93% or more identical to it. Wild *Anopheles* (*claviger*, *atroparvus*, *maculipalpis*: 86–90% identical) are ordinary sequences.
+- **Control mosquito reads are the total** over all its sequences in the well (was the largest single sequence).
+- Evidence: photo review of every QC v3.1 PASS well with control mosquito reads (17 December 2026): at 200+ reads the photos showed only the spiked mosquito, the mosquito with another insect, or mosquito parts, never a clean insect; below 200 reads they never showed the mosquito.
 
 ## What is new in version 3.1 (agreed 16 December 2026)
 - **Category 18 (ON_HOLD)**: a 5–49 read main sequence whose strongest weak sequence (1–4 reads) is from a different family, or has no family name even after inference, and has a quarter (25%) or more of the main's reads. Otherwise such wells stay 17 (PASS).
@@ -252,7 +258,7 @@ All corrections and replacements are listed in `bip_corrections_<batch>.csv` and
 
 2.5. The next step is evaluation of samples where the primary sequence is not an arthropod. Visual examination of over 50 photos revealed that when the primary sequence comes from Bovidae, Nematoda, Annelida, Wolbachia, Rotifera, Tardigrada or human, the best [highest read count and similarity score] secondary sequence comes from the arthropod plated in the well, unless any other errors, including sequencing errors occur. Therefore, the primary non-arthropod sequences get removed and replaced by the best secondary sequence (matched by contig). The report displays the number of primary non-arthropod sequences in a batch by phylum. Samples where exclusively non-arthropod sequences were detected are category 15 (FAILED). At this point Nematoda, Tardigrada, Rotifera, Annelida, and Wolbachia sequences and sample information gets saved to separate output files.
 
-2.6. In the next step, the script detects <i>Anopheles</i> mosquitoes [BOLD:AAA3436] that have been used as internal controls in Sanger led BIOSCAN Malaise traps. Every well with mosquito reads is recorded (`mosquito_reads`), on every plate. The mosquito sequence counts like any other arthropod sequence. A well whose main sequence is the mosquito (5 or more reads) is category 16 (EXCLUDED) if the mosquito has 200 or more reads or no other arthropod sequence has 5 or more reads; otherwise the usual rules apply. The QC report includes a table listing partner plates where <i>Anopheles</i> sequences were detected, indicating whether each sequence was classified as primary or secondary.
+2.6. In the next step, the script detects the control mosquito: <i>Anopheles gambiae</i> specimens spiked into BIOSCAN plates as internal controls (version 3.2). A sequence is the control mosquito if its BIN is BOLD:AAA3436, or mBRAVE names it <i>Anopheles gambiae</i> (s.s. or s.l.), or it is Culicidae and 99% or more identical to the control reference, or <i>Anopheles</i> and 93% or more identical (500+ bases compared). Every well with control mosquito reads is recorded on every plate (`mosquito_reads` = total reads of its control mosquito sequences; every sequence in `control_mosquito_<batch>.csv`, with how it was matched and what happened to the well). The control mosquito is never the barcode. A well is category 16 (EXCLUDED) if it has 200 or more control mosquito reads (the spiked specimen is in the well, whatever else is there), or 5 or more control mosquito reads and no other arthropod sequence with 5 or more reads; fewer than 5 control mosquito reads and nothing else is category 14 (FAILED). Otherwise the control mosquito sequences are removed, the strongest other arthropod sequence becomes the main sequence if the mosquito was the main, and the usual categories apply. Wild <i>Anopheles</i> species are ordinary sequences. The QC report includes a table listing partner plates where <i>Anopheles</i> sequences were detected, indicating whether each sequence was classified as primary or secondary.
 
 2.7. In the next step, the secondary arthropod sequences in the remaining samples are evaluated. The report displays how many samples have no conflicting sequences at all, meaning that in a given well only one sequence is present. Sequences with fewer than 5 reads are recorded as weak sequences (`other_sequences_<batch>.csv`) and kept for the categories; a primary sequence with fewer than 5 reads is category 14 (FAILED). Fewer than 5 reads cannot confidently support a sequence. This threshold was established based on the manual examination of 30 photos per read count per sample [Figure 1] and the average of 4.8 read support for the secondary sequences across the sequencing batches, which means that 5 reads can come from contamination or secondary sequencing signal and cannot confidently support consensus sequences.
 
@@ -296,7 +302,7 @@ All corrections and replacements are listed in `bip_corrections_<batch>.csv` and
 | <b>13</b> | FAILED | 0 | No reads. | No sequence obtained |
 | <b>14</b> | FAILED | 1 - 4 | Only arthropod sequences with 1–4 reads: too few reads to trust. | Insufficient reads: arthropod sequence supported by fewer than 5 reads |
 | <b>15</b> | FAILED | any | Only non-arthropod sequences (for example cow, human, Wolbachia, nematodes). | Non-arthropod sequence only |
-| <b>16</b> | EXCLUDED | any | The control mosquito with 5 or more reads, and no other arthropod sequence with 5 or more reads. | Control mosquito detected |
+| <b>16</b> | EXCLUDED | any | The control mosquito (spiked specimen) with 200 or more reads, whatever else is in the well; or with 5 or more reads and no other arthropod sequence with 5 or more reads. | Control mosquito detected |
 
 <b>Table 1.</b> QC categories, results and report card descriptions (version 3.1), grouped by result: PASS, ON_HOLD, FAILED, EXCLUDED. The numbers are kept as before so outputs stay comparable across versions; 17-22 were added in versions 3.0 and 3.1. Inferred family = mBRAVE's family name or, when mBRAVE gives none, the family of the closest named main sequence in the batch within 5%; read share = reads / main sequence reads.
 

@@ -34,6 +34,7 @@ B=$(echo "$LINE" | cut -f1); NSPLIT=$(echo "$LINE" | cut -f4); CMP_ONLY=$(echo "
 W="$RUN/$B"
 echo ">>> $B (element $I, $NSPLIT splits, comparison only: $CMP_ONLY) on $(hostname) $(date)"
 grep -q "version 3.0, full rerun" "$REPO/QCBioscan_rerun.Rmd" || { echo "!!! the dev clone is not patched for the full rerun"; exit 1; }
+grep -q "v3_control_match" "$REPO/QCBioscan_rerun.Rmd" || { echo "!!! the dev clone does not have QC version 3.2 (control mosquito rule): run prepare_v32.sh"; exit 1; }
 [ -d "$W/input" ] || { echo "!!! $W/input missing: run make_inputs.py --write first"; exit 1; }
 [ -d "$W/qc_v3" ] && { echo "!!! $W/qc_v3 already exists: not overwriting (move it away to re-run)"; exit 1; }
 
@@ -60,7 +61,8 @@ module load "$R_MOD"
 mkdir -p "$W/rmd" "$W/qc_v3"
 cp "$REPO/QCBioscan_rerun.Rmd" "$W/rmd/qc.Rmd"
 export QC_VERSION="$(git -C "$REPO" describe --always --dirty --tags) (branch $(git -C "$REPO" rev-parse --abbrev-ref HEAD))"
-# version 3.1 (16 Dec 2026): official steps; QC_STEPS can be set when submitting to run another set
+# version 3.1 (16 Dec 2026): official steps, unchanged in version 3.2 (the control mosquito rule is not a step);
+# QC_STEPS can be set when submitting to run another set
 export QC_RULES=v3 QC_STEPS="${QC_STEPS:-infer5,cap15,release10,release_inferred,bip,quarter18,split19}" BIP_CORRECTIONS_DIR="$W/bip/"
 export batch_path="$W/bip_corrected/" output_path="$W/qc_v3/" batch_no="$B"
 export V3_TOOLS="$U/tranche1"   # flag_for_images.py and generate_plates.py, run from the report (system python3, standard library only)

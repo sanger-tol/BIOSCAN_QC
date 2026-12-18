@@ -538,7 +538,7 @@ v3_explanation <- c(
   "13" = "No sequence obtained",
   "14" = "Arthropod sequence with fewer than 5 reads",
   "15" = "Only non-arthropod sequences",
-  "16" = "Control mosquito well",
+  "16" = "Control mosquito well: 200 or more control mosquito reads (spiked specimen), or 5 or more and no other arthropod sequence with 5 or more reads",
   "17" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads) and within 2% of the primary",
   "18" = "Primary sequence 5 to 49 reads. Other sequences are all weak (under 5 reads), but the strongest is from a different family (or has no family name even after inference) and has a quarter or more of the primary's reads",
   "19" = "Primary sequence 50 or more reads. Real secondary sequences (5 or more reads) more than 2% from the primary are all judged not a second insect: the same mBRAVE family as the primary, or (release10) another family with under 10% of the reads, or (bip) a possible NUMT with a stop codon in every reading frame; see reason_19",
